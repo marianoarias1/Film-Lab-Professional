@@ -1313,7 +1313,11 @@ async function boot() {
 }
 
 let googleRunning=false;
-$("googleButton").onclick=()=>{if(!busy)$("googleDialog").showModal();};
+$("googleButton").onclick = () => {
+  if (busy) return;
+  $("googleStatus").textContent = "Listo para conectar.";
+  $("googleDialog").showModal();
+};
 api?.onGoogleStatus(text=>$("googleStatus").textContent=text);
 function closeGoogle(){if(googleRunning){api.googleCancel();$("googleStatus").textContent="Cancelando…";}else $("googleDialog").close();}
 $("googleClose").onclick=closeGoogle;
@@ -1324,6 +1328,10 @@ $("googleStart").onclick=async()=>{
   try{
     const result=await api.googleImport();
     if(result.files.length){state.files.push(...result.files.map(newFile));activate(result.files[0].id);}
+    if (result.files.length && !result.canceled && !result.failures.length) {
+      $("googleDialog").close();
+      return;
+    }
     $("googleStatus").textContent=`${result.files.length} archivo(s) importados en disco.`+(result.canceled?" Importación cancelada; se conservaron las descargas completas.":"")+(result.failures.length?" No se pudieron importar: "+result.failures.join("; "):"");
   }catch(e){$("googleStatus").textContent=e.message;}
   finally{googleRunning=false;$("googleStart").disabled=false;$("googleClose").textContent="Cerrar";}

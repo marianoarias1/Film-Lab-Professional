@@ -12,7 +12,7 @@ test('OAuth uses loopback, state, PKCE S256 and keeps token outside renderer',as
  assert.equal(token,'test-token');
 });
 test('Picker downloads paginated selected items, renames from actual MIME, reports failures, cleans session',async()=>{
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fl-google-'));let deleted=false;const status=[];
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fl-google-'));let deleted=false;let browserCallback;let browserOpens=0;const status=[];
  const fetcher=async(url,options)=>{
  if(url.includes('oauth2.googleapis.com'))return Response.json({access_token:'t'});
  assert.equal(options.headers.Authorization,'Bearer t');
@@ -22,7 +22,17 @@ test('Picker downloads paginated selected items, renames from actual MIME, repor
  if(url.endsWith('=d'))return new Response(new Uint8Array([255,216,255]),{headers:{'content-type':'image/jpeg'}});
  if(url.endsWith('=dv'))return new Response('video',{headers:{'content-type':'video/mp4'}});
  throw Error('Unexpected route');};
- try{const result=await importPhotos({destination:dir,signal:new AbortController().signal,onStatus:s=>status.push(s),fetcher,openExternal:async value=>{const u=new URL(value);if(u.hostname==='accounts.google.com')await fetch(u.searchParams.get('redirect_uri')+'?'+new URLSearchParams({state:u.searchParams.get('state'),code:'test'}));}});
+ try{const result=await importPhotos({destination:dir,signal:new AbortController().signal,onStatus:s=>status.push(s),fetcher,openExternal: value => {
+   browserOpens++;
+   const u = new URL(value);
+   assert.equal(u.hostname, 'accounts.google.com');
+   const query = new URLSearchParams({state: u.searchParams.get('state'), code: 'test'});
+   browserCallback = fetch(u.searchParams.get('redirect_uri') + '?' + query, {redirect: 'manual'});
+ }});
+ const response = await browserCallback;
+ assert.equal(browserOpens, 1);
+ assert.equal(response.status, 303);
+ assert.equal(response.headers.get('location'), 'https://photos.google.com/picker/test');
  assert.equal(result.paths.length,1);assert.match(result.paths[0],/x\.jpg$/);assert.equal(result.failures.length,2);assert.equal(deleted,true);assert.equal((await fs.readdir(dir)).some(n=>n.endsWith('.part')),false);assert.equal(status.length>0,true);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
