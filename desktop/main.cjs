@@ -7,9 +7,10 @@ const {
   net,
   Menu,
   shell,
+  safeStorage,
 } = require("electron");
 const path = require("node:path");
-const { importPhotos } = require("./google-photos.cjs");
+const { authorize, importPhotos } = require("./google-photos.cjs");
 let googleImport = null;
 const fs = require("node:fs/promises");
 const { pathToFileURL } = require("node:url");
@@ -263,8 +264,35 @@ app.whenReady().then(async () => {
     await atomicWrite(googlePreferences, { destination });
     return destination;
   });
+  const googleConnection = path.join(app.getPath("userData"), "google-photos-connection.json");
+  async function disconnectGoogle() {
+    await fs.rm(googleConnection, { force: true });
+  }
+  async function googleRefreshToken() {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    try {
+      const data = JSON.parse(await fs.readFile(googleConnection, "utf8"));
+      return safeStorage.decryptString(Buffer.from(data.refreshToken, "base64"));
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      if (error.code) throw error;
+      return null;
+    }
+  }
+  async function rememberGoogle(refreshToken) {
+    const encrypted = safeStorage.encryptString(refreshToken);
+    await atomicWrite(googleConnection, { refreshToken: encrypted.toString("base64") });
+  }
+  ipcMain.handle("google-settings", async () => ({
+    destination: await googleDestination(),
+    connected: Boolean(await googleRefreshToken()),
+  }));
+  ipcMain.handle("google-disconnect", async () => {
+    if (googleImport) throw new Error("Esperá a que termine la conexión o la importación.");
+    await disconnectGoogle();
+  });
   ipcMain.handle("google-cancel",()=>{googleImport?.abort();return true;});
-  ipcMain.handle("google-import",async()=>{
+  ipcMain.handle("google-import", async (_, connectOnly = false) => {
     if(googleImport)throw new Error("Ya hay una importación de Google Fotos en curso.");
     const controller = new AbortController();
     googleImport = controller;
@@ -276,6 +304,16 @@ app.whenReady().then(async () => {
         })
         : process.env.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET;
       if (!secret?.trim()) throw new Error("Google Fotos no está configurado en esta versión de FilmLab Professional.");
+      const onRefreshToken = safeStorage.isEncryptionAvailable() ? rememberGoogle : undefined;
+      if (connectOnly === true) {
+        if (!onRefreshToken) throw new Error("No pudimos habilitar el almacenamiento protegido en este equipo.");
+        await authorize({
+          openExternal: url => shell.openExternal(url), signal: controller.signal,
+          secret: secret.trim(), onRefreshToken,
+        });
+        if (!(await googleRefreshToken())) throw new Error("Google no habilitó una conexión persistente.");
+        return { connected: true };
+      }
       const destination = await googleDestination();
       controller.signal.throwIfAborted();
       await fs.mkdir(destination, { recursive: true });
@@ -284,6 +322,9 @@ app.whenReady().then(async () => {
         destination,
         signal: controller.signal,
         secret: secret.trim(),
+        refreshToken: await googleRefreshToken(),
+        onRefreshToken,
+        onExpired: disconnectGoogle,
         onStatus: text => sendToWindow("google-status", text),
       });
       return {...result,paths:undefined,files:await registerImports(result.paths)};

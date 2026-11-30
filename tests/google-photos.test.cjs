@@ -45,3 +45,33 @@ test('URL allowlist and names reject arbitrary network targets and traversal',()
  assert.throws(()=>trusted('https://evil.test/picker','picker'));
  assert.equal(safeName('C:\\folder\\image.jpg'),'image.jpg');assert.equal(seconds('2.5s',1),2500);
 });
+
+test('remembered Google connection opens the Picker without a new authorization', async () => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fl-google-'));
+ const opened = [];
+ const picker = 'https://photos.google.com/picker/test';
+ try {
+   const result = await importPhotos({
+     destination: dir,
+     signal: new AbortController().signal,
+     refreshToken: 'saved-refresh-token',
+     openExternal: url => opened.push(url),
+     fetcher: async (url, options) => {
+       if (url === 'https://oauth2.googleapis.com/token') {
+         assert.equal(options.body.get('grant_type'), 'refresh_token');
+         assert.equal(options.body.get('refresh_token'), 'saved-refresh-token');
+         return Response.json({ access_token: 'renewed' });
+       }
+       assert.equal(options.headers.Authorization, 'Bearer renewed');
+       if (options.method === 'DELETE') return new Response(null, { status: 204 });
+       if (url.endsWith('/sessions')) return Response.json({ id: 'session', pickerUri: picker, mediaItemsSet: true });
+       if (url.includes('/mediaItems?')) return Response.json({ mediaItems: [] });
+       throw new Error('Unexpected request');
+     },
+   });
+   assert.deepEqual(opened, [picker]);
+   assert.deepEqual(result.paths, []);
+ } finally {
+   await fs.rm(dir, { recursive: true, force: true });
+ }
+});

@@ -1163,14 +1163,6 @@ $("confirmExport").onclick = () => {
   }
   void doExport(files);
 };
-$("savePreviewDiagnostics").onclick = async () => {
-  try { if(await api.savePreviewDiagnostics()) toast("Diagnóstico de respuesta guardado"); }
-  catch(error) { message("Diagnóstico de respuesta",error.message); }
-};
-$("saveDiagnostics").onclick = async () => {
-  try { if(await api.saveDiagnostics()) toast("Diagnóstico guardado"); }
-  catch(e) { message("Diagnóstico",e.message); }
-};
 $("cancelExport").onclick = () => {
   cancelPending = true;
   api.cancel();
@@ -1312,17 +1304,46 @@ async function boot() {
   }
 }
 
-let googleRunning=false;
-$("googleButton").onclick = () => {
-  if (busy) return;
+let googleRunning = false;
+let googleConnectOnly = false;
+async function updateGoogleSettings() {
+  const { connected, destination } = await api.googleSettings();
+  $("googleConnectionStatus").textContent = connected ? "Conexión guardada en este equipo" : "Sin conexión";
+  $("googleFolderPath").textContent = destination;
+  $("googleConnect").hidden = connected;
+  $("googleDisconnect").hidden = !connected;
+}
+$("settingsButton").onclick = async () => {
+  if (busy || googleRunning) return;
+  try {
+    await updateGoogleSettings();
+    if (!$("settingsDialog").open) $("settingsDialog").showModal();
+  } catch (error) {
+    toast(error.message);
+  }
+};
+function openGoogle(connectOnly) {
+  if (busy || googleRunning) return;
+  googleConnectOnly = connectOnly;
+  $("googleDialogTitle").textContent = connectOnly ? "Conectar con Google" : "Importar desde Google Fotos";
+  $("googleImportHelp").hidden = connectOnly;
+  $("settingsDialog").close();
   $("googleDialog").showModal();
   startGoogleImport();
+}
+$("googleButton").onclick = () => openGoogle(false);
+$("googleConnect").onclick = () => openGoogle(true);
+$("googleDisconnect").onclick = async () => {
+  try {
+    await api.googleDisconnect();
+    await updateGoogleSettings();
+  } catch (error) {
+    toast(error.message);
+  }
 };
 $("googleChooseFolder").onclick = async () => {
-  closeProject();
   try {
-    const destination = await api.googleChooseFolder();
-    if (destination) toast(`Carpeta de Google Fotos guardada: ${destination}`);
+    if (await api.googleChooseFolder()) await updateGoogleSettings();
   } catch (error) {
     toast(error.message);
   }
@@ -1338,7 +1359,13 @@ async function startGoogleImport() {
   $("googleStatus").textContent = "Abriendo Google Fotos…";
   $("googleClose").textContent = "Cancelar";
   try{
-    const result=await api.googleImport();
+    const result = await api.googleImport(googleConnectOnly);
+    if (googleConnectOnly) {
+      await updateGoogleSettings();
+      $("googleDialog").close();
+      $("settingsDialog").showModal();
+      return;
+    }
     if(result.files.length){state.files.push(...result.files.map(newFile));activate(result.files[0].id);}
     if (result.files.length && !result.canceled && !result.failures.length) {
       $("googleDialog").close();
