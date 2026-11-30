@@ -9,9 +9,8 @@ const {
   shell,
 } = require("electron");
 const path = require("node:path");
-const { importPhotos, CLIENT_ID } = require("./google-photos.cjs");
+const { importPhotos } = require("./google-photos.cjs");
 let googleImport = null;
-let googleSecret;
 const fs = require("node:fs/promises");
 const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
@@ -242,21 +241,26 @@ app.whenReady().then(async () => {
     if (result.canceled) return [];
     return registerImports(result.filePaths);
   });
-  ipcMain.handle("google-config",async()=>{
-    const choice=await dialog.showOpenDialog(win,{title:"Elegí el JSON OAuth de aplicación de escritorio (solo se usa en esta sesión)",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
-    if(choice.canceled)return false;
-    const data=JSON.parse(await fs.readFile(choice.filePaths[0],"utf8"));
-    if(data.installed?.client_id!==CLIENT_ID || typeof data.installed?.client_secret!=="string")throw new Error("El JSON debe ser de escritorio y pertenecer al Client ID configurado.");
-    googleSecret=data.installed.client_secret;return true;
-  });
   ipcMain.handle("google-cancel",()=>{googleImport?.abort();return true;});
   ipcMain.handle("google-import",async()=>{
     if(googleImport)throw new Error("Ya hay una importación de Google Fotos en curso.");
-    const choice=await dialog.showOpenDialog(win,{title:"Dónde guardar las copias de Google Fotos",properties:["openDirectory","createDirectory"]});
-    if(choice.canceled)return {files:[],failures:[]};
-    const controller=new AbortController();googleImport=controller;
-    try{
-      const result=await importPhotos({openExternal:url=>shell.openExternal(url),destination:choice.filePaths[0],signal:controller.signal,secret:googleSecret,onStatus:text=>sendToWindow("google-status",text)});
+    const controller = new AbortController();
+    googleImport = controller;
+    try {
+      const secret = app.isPackaged
+        ? await fs.readFile(path.join(process.resourcesPath, "google-photos-oauth.txt"), "utf8").catch(error => {
+          if (error.code !== "ENOENT") throw error;
+          return "";
+        })
+        : process.env.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET;
+      if (!secret?.trim()) throw new Error("Google Fotos no está configurado en esta versión de FilmLab Professional.");
+      controller.signal.throwIfAborted();
+      const choice = await dialog.showOpenDialog(win, {
+        title: "Dónde guardar las copias de Google Fotos",
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (choice.canceled || controller.signal.aborted) return { files: [], failures: [], canceled: true };
+      const result=await importPhotos({openExternal:url=>shell.openExternal(url),destination:choice.filePaths[0],signal:controller.signal,secret:secret.trim(),onStatus:text=>sendToWindow("google-status",text)});
       return {...result,paths:undefined,files:await registerImports(result.paths)};
     }finally{googleImport=null;}
   });
@@ -558,7 +562,7 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(__dirname, "..", "ui", "index.html"));
 });
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => {googleImport?.abort();googleSecret=undefined;engine?.stop();});
+app.on("before-quit", () => {googleImport?.abort();engine?.stop();});
 app.on("will-quit", () => {
   fs.rm(cache, { recursive: true, force: true }).catch(() => {});
 });

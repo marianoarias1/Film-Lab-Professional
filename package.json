@@ -28,6 +28,7 @@
     "electron-builder": "26.15.3"
   },
   "build": {
+    "afterPack": "./scripts/package-google-photos.cjs",
     "appId": "app.filmlab.professional",
     "productName": "Film Lab Professional",
     "directories": {

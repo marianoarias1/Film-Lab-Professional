@@ -1315,19 +1315,18 @@ async function boot() {
 let googleRunning=false;
 $("googleButton").onclick=()=>{if(!busy)$("googleDialog").showModal();};
 api?.onGoogleStatus(text=>$("googleStatus").textContent=text);
-$("googleConfig").onclick=async()=>{try{if(await api.googleConfig())$("googleStatus").textContent="Credenciales cargadas para esta sesión. Podés conectar.";}catch(e){$("googleStatus").textContent=e.message;}};
 function closeGoogle(){if(googleRunning){api.googleCancel();$("googleStatus").textContent="Cancelando…";}else $("googleDialog").close();}
 $("googleClose").onclick=closeGoogle;
 $("googleDialog").addEventListener("cancel",e=>{e.preventDefault();closeGoogle();});
 $("googleStart").onclick=async()=>{
   if(googleRunning || busy)return;
-  googleRunning=true;$("googleStart").disabled=true;$("googleConfig").disabled=true;$("googleClose").textContent="Cancelar";
+  googleRunning=true;$("googleStart").disabled=true;$("googleClose").textContent="Cancelar";
   try{
     const result=await api.googleImport();
     if(result.files.length){state.files.push(...result.files.map(newFile));activate(result.files[0].id);}
     $("googleStatus").textContent=`${result.files.length} archivo(s) importados en disco.`+(result.canceled?" Importación cancelada; se conservaron las descargas completas.":"")+(result.failures.length?" No se pudieron importar: "+result.failures.join("; "):"");
   }catch(e){$("googleStatus").textContent=e.message;}
-  finally{googleRunning=false;$("googleStart").disabled=false;$("googleConfig").disabled=false;$("googleClose").textContent="Cerrar";}
+  finally{googleRunning=false;$("googleStart").disabled=false;$("googleClose").textContent="Cerrar";}
 };
 
 

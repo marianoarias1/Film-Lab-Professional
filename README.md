@@ -26,7 +26,7 @@ Descargá y **extraé todo** el ZIP de Windows en una carpeta. Abrí `Film Lab P
 - Son **interpretaciones para LightCraft**, no valores de cámara Fuji ni apariencia idéntica a la web. La conversión de HSL/Color Chrome, curva/gamma/desvanecido, suavidad y grano se documenta en `docs/RECIPES.md`. Se retienen los ajustes originales en `ui/catalog/web-recipes.json`.
 - Editar → Color suma el mezclador de ocho bandas. Textura permite variar tamaño del grano. Las curvas importadas de más de cinco puntos se muestran y editan con entradas etiquetadas por posición.
 - El diagnóstico de fotos ahora detalla revelado, ajustes, codificación y escritura; el de video identifica que no genera preview/histograma.
-- La investigación de Google Fotos está en `docs/GOOGLE-PHOTOS.md`: Picker opcional, OAuth y límites de calidad. Esta entrega no incluye una conexión OAuth configurada ni obliga a iniciar sesión para editar.
+- La investigación de Google Fotos está en `docs/GOOGLE-PHOTOS.md`: Picker opcional, OAuth y límites de calidad. La conexión es opcional. Consultá la [guía actual de importación](docs/GOOGLE-PHOTOS-PRUEBA.md).
 
 ## Conservado de 0.3: controles con respuesta progresiva
 

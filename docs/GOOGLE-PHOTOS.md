@@ -1,4 +1,4 @@
-> Nota de versión: esta investigación corresponde a 0.4. La integración Picker está disponible desde 0.4.1; 0.5 conserva el nuevo Client ID y la importación local del JSON de escritorio.
+> Nota de versión: este documento conserva la investigación original. Para el flujo actual, consultá [la guía de prueba](GOOGLE-PHOTOS-PRUEBA.md).
 
 # Google Fotos en Film Lab Professional
 

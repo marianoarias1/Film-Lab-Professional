@@ -1,22 +1,16 @@
-# Google Fotos · Film Lab Professional 0.4.1 (prueba)
+# Importar desde Google Fotos
 
-1. Extraé todo el ZIP en una carpeta nueva. No ejecutes desde dentro del ZIP.
-2. Abrí Film Lab Professional.exe.
-3. Pulsá Google Fotos → Conectar y elegir archivos.
-4. Elegí una carpeta permanente para guardar las copias.
-5. Iniciá sesión en el navegador con la cuenta agregada como usuario de prueba.
-6. Elegí fotos o videos en Google Fotos, pulsá Listo y volvé a Film Lab.
-7. Esperá la descarga y editá normalmente. Guardá el proyecto para reabrirlo.
+1. Abrí Film Lab Professional en Windows.
+2. Pulsá **Google Fotos → Conectar y elegir archivos** y elegí una carpeta permanente para las copias.
+3. Iniciá sesión en el navegador, autorizá el acceso y elegí las imágenes.
+4. Pulsá **Listo** en Google Fotos y volvé a Film Lab para ver la descarga.
 
-## Si Google exige credenciales adicionales
-Si aparece invalid_client, descargá el JSON de tu cliente OAuth de tipo Aplicación de escritorio en Google Cloud. En Film Lab → Google Fotos → Configurar Google (JSON local), elegí ese archivo y repetí la conexión. No lo compartas en el chat. Se usa solo en memoria hasta cerrar la aplicación. El Client ID debe coincidir con el ya configurado.
+Se vuelve a autorizar en cada importación. Las copias descargadas quedan en la carpeta elegida y los proyectos guardados las referencian ahí. Para editar originales RAW, usá **Agregar archivos**.
 
-Si aparece access_denied, revisá que tu correo esté en Usuarios de prueba. Si aparece redirect_uri_mismatch, revisá que el cliente sea de escritorio y no de aplicación web. La API habilitada debe ser Google Photos Picker API.
+## Configuración para quien arma la aplicación
 
-## Alcance
-Solo se accede a los elementos que elegís en el selector de Google; no se sincroniza toda la biblioteca. Los tokens no se guardan en disco ni se envían a la interfaz. Se vuelve a autorizar al importar. Los archivos completos descargados permanecen en la carpeta elegida incluso al cancelar el resto del lote. No borres ni muevas esos archivos sin volver a vincular el proyecto.
+El cliente OAuth de escritorio y Google Photos Picker API se configuran en el proyecto de Google Cloud de Film Lab. Si el proyecto está en modo de prueba, agregá cada cuenta de prueba a la pantalla de consentimiento.
 
-Google entrega videos transcodificados y puede convertir fotos; no se garantiza igualdad byte por byte con el original ni conservación de RAW. El formato se identifica a partir de la respuesta de descarga; para originales RAW usá la importación local.
+Configurá `FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET` como secreto de Actions para los builds de `main`. En desarrollo, definí la misma variable de entorno antes de iniciar Electron o ejecutar `npm run build:win`. Usá la credencial del cliente de escritorio cuyo ID está en `desktop/google-photos.cjs`.
 
-## Validación de esta entrega
-21 pruebas Node aprobadas (17 existentes y 4 nuevas), revisión de sintaxis y flujo simulado de OAuth PKCE + state, callback loopback, paginación, descarga, cancelación y limpieza de sesión. No se accedió a una cuenta real, ni se ejecutó Windows en este entorno. La validación real con tu cuenta está pendiente. El motor nativo y runtime Windows son los mismos de 0.4; se actualizó únicamente la capa de aplicación. Sin cambios de recetas ni de procesamiento.
+El ejecutable incluye esa credencial de cliente público como recurso del paquete. Los usuarios pueden extraerla del paquete. Esta configuración es exclusiva del cliente OAuth de escritorio. Los tokens de usuario permanecen en el proceso principal durante la importación.
