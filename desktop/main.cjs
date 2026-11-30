@@ -19,7 +19,7 @@ const { performance } = require("node:perf_hooks");
 const { PreviewMetrics } = require("./preview-metrics.cjs");
 const previewMetrics = new PreviewMetrics();
 const { Engine } = require("./engine.cjs");
-const { ProjectStore, ENGINE } = require("./project-store.cjs");
+const { ProjectStore, ENGINE, atomicWrite } = require("./project-store.cjs");
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "filmlab",
@@ -241,6 +241,28 @@ app.whenReady().then(async () => {
     if (result.canceled) return [];
     return registerImports(result.filePaths);
   });
+  const googlePreferences = path.join(app.getPath("userData"), "google-photos-preferences.json");
+  async function googleDestination() {
+    const contents = await fs.readFile(googlePreferences, "utf8").catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return "{}";
+    });
+    const { destination } = JSON.parse(contents);
+    return typeof destination === "string" && path.isAbsolute(destination)
+      ? destination
+      : path.join(app.getPath("documents"), "FilmLab Professional", "Google Fotos");
+  }
+  ipcMain.handle("google-choose-folder", async () => {
+    const choice = await dialog.showOpenDialog(win, {
+      title: "Carpeta de importación de Google Fotos",
+      defaultPath: await googleDestination(),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (choice.canceled) return null;
+    const destination = choice.filePaths[0];
+    await atomicWrite(googlePreferences, { destination });
+    return destination;
+  });
   ipcMain.handle("google-cancel",()=>{googleImport?.abort();return true;});
   ipcMain.handle("google-import",async()=>{
     if(googleImport)throw new Error("Ya hay una importación de Google Fotos en curso.");
@@ -254,13 +276,16 @@ app.whenReady().then(async () => {
         })
         : process.env.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET;
       if (!secret?.trim()) throw new Error("Google Fotos no está configurado en esta versión de FilmLab Professional.");
+      const destination = await googleDestination();
       controller.signal.throwIfAborted();
-      const choice = await dialog.showOpenDialog(win, {
-        title: "Dónde guardar las copias de Google Fotos",
-        properties: ["openDirectory", "createDirectory"],
+      await fs.mkdir(destination, { recursive: true });
+      const result = await importPhotos({
+        openExternal: url => shell.openExternal(url),
+        destination,
+        signal: controller.signal,
+        secret: secret.trim(),
+        onStatus: text => sendToWindow("google-status", text),
       });
-      if (choice.canceled || controller.signal.aborted) return { files: [], failures: [], canceled: true };
-      const result=await importPhotos({openExternal:url=>shell.openExternal(url),destination:choice.filePaths[0],signal:controller.signal,secret:secret.trim(),onStatus:text=>sendToWindow("google-status",text)});
       return {...result,paths:undefined,files:await registerImports(result.paths)};
     }finally{googleImport=null;}
   });

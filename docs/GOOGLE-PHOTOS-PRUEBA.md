@@ -1,9 +1,11 @@
 # Importar desde Google Fotos
 
 1. Abrí Film Lab Professional en Windows.
-2. Pulsá **Google Fotos → Conectar y elegir archivos** y elegí una carpeta permanente para las copias.
+2. Pulsá **Google Fotos** para abrir el navegador.
 3. Iniciá sesión en el navegador, autorizá el acceso y elegí las imágenes.
 4. Pulsá **Listo** en Google Fotos y volvé a Film Lab para ver la descarga.
+
+Film Lab crea la carpeta `Documentos\FilmLab Professional\Google Fotos` en la primera importación. Para elegir otra, usá **Proyecto → Cambiar carpeta de Google Fotos**. El cambio aplica a las próximas importaciones.
 
 Se vuelve a autorizar en cada importación. Las copias descargadas quedan en la carpeta elegida y los proyectos guardados las referencian ahí. Para editar originales RAW, usá **Agregar archivos**.
 

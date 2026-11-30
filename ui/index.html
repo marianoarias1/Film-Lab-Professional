@@ -327,6 +327,7 @@
       </aside>
     </main>
     <div id="projectMenu" class="project-menu" hidden>
+      <button id="googleChooseFolder" type="button">Cambiar carpeta de Google Fotos</button>
       <div>
         <h3>Tu proyecto</h3>
         <button id="closeProject" type="button" class="dialog-close" aria-label="Cerrar proyecto"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
@@ -422,10 +423,10 @@
     </dialog>
     <dialog id="googleDialog">
       <h2>Importar desde Google Fotos</h2>
-      <p>Elegí una carpeta local y autorizá tu cuenta en el navegador. Solo se importará lo que selecciones.</p>
+      <p>Autorizá tu cuenta en el navegador y elegí las fotos que querés importar.</p>
       <p class="help">Para archivos RAW usá Agregar archivos.</p>
       <p id="googleStatus" role="status">Listo para conectar.</p>
-      <button id="googleStart" class="dark">Conectar y elegir archivos</button>
+      <button id="googleStart" class="dark" hidden>Volver a intentar</button>
       <button id="googleClose" class="plain">Cerrar</button>
     </dialog>
     <div id="toast" role="status" hidden></div>

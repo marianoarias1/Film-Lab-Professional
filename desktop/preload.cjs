@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld(
     recordPreviewMetrics: payload => ipcRenderer.invoke("preview-metrics", payload),
     savePreviewDiagnostics: () => ipcRenderer.invoke("save-preview-diagnostics"),
     openRecipeSource: id => ipcRenderer.invoke("open-recipe-source",id),
+    googleChooseFolder: () => ipcRenderer.invoke("google-choose-folder"),
     googleImport: () => ipcRenderer.invoke("google-import"),
     googleCancel: () => ipcRenderer.invoke("google-cancel"),
     removeFile: id => ipcRenderer.invoke("remove-file", id),

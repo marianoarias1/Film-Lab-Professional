@@ -1315,16 +1315,28 @@ async function boot() {
 let googleRunning=false;
 $("googleButton").onclick = () => {
   if (busy) return;
-  $("googleStatus").textContent = "Listo para conectar.";
   $("googleDialog").showModal();
+  startGoogleImport();
+};
+$("googleChooseFolder").onclick = async () => {
+  closeProject();
+  try {
+    const destination = await api.googleChooseFolder();
+    if (destination) toast(`Carpeta de Google Fotos guardada: ${destination}`);
+  } catch (error) {
+    toast(error.message);
+  }
 };
 api?.onGoogleStatus(text=>$("googleStatus").textContent=text);
 function closeGoogle(){if(googleRunning){api.googleCancel();$("googleStatus").textContent="Cancelando…";}else $("googleDialog").close();}
 $("googleClose").onclick=closeGoogle;
 $("googleDialog").addEventListener("cancel",e=>{e.preventDefault();closeGoogle();});
-$("googleStart").onclick=async()=>{
+async function startGoogleImport() {
   if(googleRunning || busy)return;
-  googleRunning=true;$("googleStart").disabled=true;$("googleClose").textContent="Cancelar";
+  googleRunning = true;
+  $("googleStart").hidden = true;
+  $("googleStatus").textContent = "Abriendo Google Fotos…";
+  $("googleClose").textContent = "Cancelar";
   try{
     const result=await api.googleImport();
     if(result.files.length){state.files.push(...result.files.map(newFile));activate(result.files[0].id);}
@@ -1334,8 +1346,13 @@ $("googleStart").onclick=async()=>{
     }
     $("googleStatus").textContent=`${result.files.length} archivo(s) importados en disco.`+(result.canceled?" Importación cancelada; se conservaron las descargas completas.":"")+(result.failures.length?" No se pudieron importar: "+result.failures.join("; "):"");
   }catch(e){$("googleStatus").textContent=e.message;}
-  finally{googleRunning=false;$("googleStart").disabled=false;$("googleClose").textContent="Cerrar";}
-};
+  finally {
+    googleRunning = false;
+    $("googleStart").hidden = !$("googleDialog").open;
+    $("googleClose").textContent = "Cerrar";
+  }
+}
+$("googleStart").onclick = startGoogleImport;
 
 
 function maskEdit(fn){const f=current();if(!f||busy)return;const old=structuredClone(f.settings);f.settings.masks??=[];fn(f.settings.masks);if(commitEdit(f,old)){f.recipe=null;edited();}drawMasks();}
