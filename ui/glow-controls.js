@@ -1,12 +1,13 @@
 // Existing gesture-aware sliders retain one undo step per drag.
 export function drawGlowControls({current,busy,slider,commitEdit,edited,drawControls}) {
- const box=document.getElementById('glowControls'),file=current();box.replaceChildren();
+ const box=document.getElementById('glowControls'),toggle=document.getElementById('glowToggle'),file=current();box.replaceChildren();
+ toggle.checked=Boolean(file?.settings.glow.enabled);
+ toggle.disabled=!file||busy;
  const node=(tag,props={},text)=>{const n=Object.assign(document.createElement(tag),props);if(text!==undefined)n.textContent=text;return n;};
  if(!file){box.append(node('p',{className:'help'},'Abrí una foto para agregar resplandor.'));return;}
  const s=file.settings.glow;
  const change=fn=>{const old=structuredClone(file.settings);fn();file.recipe=null;commitEdit(file,old);edited();drawControls();};
- const label=node('label',{className:'help'}),toggle=node('input',{type:'checkbox',checked:s.enabled,disabled:busy});
- toggle.onchange=()=>change(()=>s.enabled=toggle.checked);label.append(toggle,document.createTextNode(' Activar resplandor'));box.append(label);
+ toggle.onchange=()=>change(()=>s.enabled=toggle.checked);
  const controls=node('fieldset',{disabled:busy||!s.enabled,className:'glow-fields'});
  const styleLabel=node('label',{},'Estilo'),style=node('select',{'ariaLabel':'Estilo de resplandor'});
  for(const [value,name] of [['soft','Suave'],['motion','Movimiento'],['streak','Estelas'],...(s.style==='directional'?[['directional','Direccional · anterior']]:[])])style.append(node('option',{value,selected:s.style===value},name));

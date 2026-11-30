@@ -26,7 +26,6 @@ import {
   undo,
   redo,
   projectSnapshot,
-  selectedIds,
   exportBatch,
   adjustmentGroups,
   copyAdjustments,
@@ -184,6 +183,7 @@ function showAdjustmentDialog(action) {
     const label = makeEl("label", { className: "adjustment-group" });
     const check = makeEl("input", { type: "checkbox", value: group.id, checked: true });
     check.onchange = () => {
+      item.setAttribute("aria-pressed", String(check.checked));
       $("confirmAdjustment").disabled = !groupBox.querySelector("input:checked");
     };
     label.append(check, document.createTextNode(group.label));
@@ -283,7 +283,8 @@ function updateButtons() {
   $("fileCount").textContent = state.files.length;
   $("workspaceFileCount").textContent = state.files.length;
   $("controlsEmpty").hidden = !!f;
-  $("importButton").disabled = busy;
+  $("importButton").disabled = $("settingsButton").disabled = busy;
+  for (const id of ["zoomFit", "zoomOut", "zoomReset", "zoomIn"]) $(id).disabled = !enabled;
   $("emptyImport").disabled = busy;
   $("projectButton").disabled = busy;
   drawAdjustmentActions();
@@ -292,7 +293,7 @@ function updateButtons() {
   });
   document
     .querySelectorAll(
-      ".controls input,.controls button:not([data-tab]):not([data-group])",
+      ".controls input,.controls button:not([data-tab]):not([data-group]):not([data-tool]):not(#toggleInspector)",
     )
     .forEach((el) => {
       el.disabled = !enabled;
@@ -302,6 +303,14 @@ function updateButtons() {
   for (const id of ["undo", "redo"])
     $(id).disabled =
       !enabled || !(id === "undo" ? f?.history.length : f?.future.length);
+}
+function filmstripCaption(file) {
+  if (file.missing) return "Original no encontrado";
+  const adjustment = file.recipe
+    ? recipes.find(recipe => recipe.id === file.recipe)?.name || "Editada"
+    : "Ajustes propios";
+  const megapixels = Math.round(file.width * file.height / 1e6);
+  return megapixels > 0 ? `${adjustment} · ${megapixels} MP` : adjustment;
 }
 function drawFiles() {
   const list = $("filmstrip");
@@ -315,14 +324,19 @@ function drawFiles() {
       role: "button",
       title: f.path,
     });
-    item.setAttribute("aria-label", `Editar ${f.name}`);
+    const name = f.name.replace(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-(?=.+\.[^.]+$)/i, "");
+    item.dataset.fileId = f.id;
+    item.title = name;
+    item.setAttribute("aria-label", `${syncSelecting ? "Sincronizar" : "Seleccionar para exportar"} ${name}`);
+    item.setAttribute("aria-pressed", String(syncSelecting ? syncSelection.has(f.id) : !!f.selected));
     const check = makeEl("input", {
       type: "checkbox",
+      tabIndex: -1,
       checked: syncSelecting ? syncSelection.has(f.id) : !!f.selected,
       disabled: busy || (syncSelecting && !syncEligible(f)),
       title: syncSelecting ? "Seleccionar para sincronizar" : "Seleccionar para exportar",
     });
-    check.setAttribute("aria-label", `${syncSelecting ? "Sincronizar" : "Exportar"} ${f.name}`);
+    check.setAttribute("aria-hidden", "true");
     check.onclick = e => e.stopPropagation();
     check.onkeydown = e => e.stopPropagation();
     check.onchange = () => {
@@ -343,15 +357,11 @@ function drawFiles() {
         f.kind === "video" ? "VIDEO" : f.name.split(".").pop().toUpperCase(),
       ),
       thumbnailNode(f),
-      makeEl("strong", {}, f.name),
+      makeEl("strong", {}, name),
       makeEl(
         "small",
         {},
-        f.missing
-          ? "Original no encontrado"
-          : f.recipe
-            ? recipes.find((r) => r.id === f.recipe)?.name || "Editada"
-            : "Ajustes propios",
+        filmstripCaption(f),
       ),
     );
     const remove=makeEl('button',{className:'remove-file',disabled:busy,title:'Quitar del proyecto'},'×');
@@ -359,11 +369,12 @@ function drawFiles() {
     remove.onclick=e=>{e.stopPropagation();removeFileId=f.id;$('removeFileName').textContent=f.name;$('removeFileDialog').showModal();};
     remove.onkeydown=e=>e.stopPropagation();item.append(remove);
     item.onclick = () => {
-      if (!syncSelecting) { activate(f.id); return; }
-      if (!check.disabled) check.click();
+      if (check.disabled) return;
+      check.click();
+      if (!syncSelecting) activate(f.id);
     };
     item.onkeydown = (e) => {
-      if (e.key === "Enter" || e.key === " ") {
+      if (e.target === item && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
         item.onclick();
       }
@@ -412,7 +423,7 @@ function drawRecipes() {
       edited();
     };
     const row=makeEl("div",{className:"recipe-row"});row.append(button);
-    if(r.source){const source=makeEl("button",{className:"plain recipe-source"},"Ver fuente");source.onclick=async()=>{try{await api.openRecipeSource(r.id);}catch(error){message("Fuente",error.message);}};row.append(source);}
+    if(r.source){const source=makeEl("button",{className:"plain recipe-source"},"Ver receta del filtro");source.onclick=async()=>{try{await api.openRecipeSource(r.id);}catch(error){message("Fuente",error.message);}};row.append(source);}
     list.append(row);
   }
   if(!list.children.length)list.append(makeEl("p",{className:"help"},"No hay recetas para esa búsqueda."));
@@ -423,19 +434,20 @@ function format(v, step = 1, suffix = "") {
 }
 function slider(def, scope = "") {
   const [key, label, min = -100, max = 100, step = 1, suffix = ""] = def;
-  const el = makeEl("div", { className: "control" }),
-    row = makeEl(
-      "label",
-      { htmlFor: "control-" + (scope === "lab" ? "lab-" : "") + key },
-      label,
-    ),
-    output = makeEl(
-      "output",
-      {},
-      format(settingValue(current()?.settings,key), step, suffix),
-    );
+  const el = makeEl("div", { className: "control" });
+  const row = makeEl("div", { className: "slider-heading" });
+  const controlId = "control-" + (scope === "lab" ? "lab-" : "") + key;
+  const labelNode = makeEl("label", { htmlFor: controlId }, label);
+  const output = makeEl("input", {
+    type: "number", min, max, step,
+    value: settingValue(current()?.settings,key),
+    disabled: !current() || busy,
+  });
+  output.setAttribute("aria-label", `Valor de ${label}`);
+  const reset = makeEl("button", { type: "button", className: "slider-reset", title: `Restablecer ${label}` }, "↶");
+  reset.setAttribute("aria-label", `Restablecer ${label}`);
   const input = makeEl("input", {
-    id: "control-" + (scope === "lab" ? "lab-" : "") + key,
+    id: controlId,
     type: "range",
     min,
     max,
@@ -443,7 +455,9 @@ function slider(def, scope = "") {
     value: settingValue(current()?.settings,key),
     disabled: !current() || busy,
   });
-  row.append(output);
+  row.append(labelNode, output);
+  if (suffix.trim()) row.append(makeEl("span", { className: "slider-unit" }, suffix.trim()));
+  row.append(reset);
   const track=colorTrack(key);if(track){input.style.background=track;input.classList.add("color-track");}
   el.append(row, input);
   const start = () => {
@@ -467,7 +481,7 @@ function slider(def, scope = "") {
     if (!f || busy) return;
     setSettingValue(f.settings,key,Number(input.value));
     f.recipe = null;
-    output.textContent = format(input.value, step, suffix);
+    output.value = input.value;
     schedulePreview(true);
   };
   const finish = () => {
@@ -482,7 +496,7 @@ function slider(def, scope = "") {
   input.onpointerup = finish;
   input.onpointercancel = finish;
   input.onblur = finish;
-  input.ondblclick = () => {
+  reset.onclick = input.ondblclick = () => {
     const f = current();
     if (!f) return;
     const old = structuredClone(f.settings);
@@ -491,12 +505,28 @@ function slider(def, scope = "") {
     drawControls();
     edited();
   };
+  output.onchange = () => {
+    if (output.value === "" || !Number.isFinite(output.valueAsNumber)) {
+      output.value = input.value;
+      return;
+    }
+    input.value = output.value;
+    input.oninput();
+    finish();
+  };
+  output.onkeydown = event => { if (event.key === "Enter") output.blur(); };
   return el;
 }
 function drawControls() {
   drawGlowControls({current, busy, slider, commitEdit, edited, drawControls});
   const f = current();
   $("editPanel").hidden = tab !== "edit";
+  $("editorTools").hidden = tab === "effects";
+  document.querySelectorAll("[data-tool]").forEach(button => {
+    const active = tab === "edit" && button.dataset.tool === group;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
   $("labPanel").hidden = tab === "edit";
   $("maskPanel").hidden = tab !== "masks";
   $("effectsPanel").hidden = tab !== "effects";
@@ -718,6 +748,8 @@ const previewQueue = new PreviewQueue({
     const file = current();
     if (!job.draft || !thumbnails.has(file)) updateThumbnail(file, image);
     Object.assign(file, {width:result.meta.width,height:result.meta.height,duration:result.meta.duration,raw:result.meta.raw});
+    const caption = $("filmstrip").querySelector(`[data-file-id="${CSS.escape(file.id)}"] small`);
+    if (caption) caption.textContent = filmstripCaption(file);
     $("precision").textContent = file.raw ? "RAW → 32 bits lineales" : "32 bits · color lineal";
     $("warning").textContent = (result.meta.warnings || []).join(" ");
     $("warning").hidden = !$("warning").textContent;
@@ -782,7 +814,26 @@ async function importFiles() {
     message("No se pudo importar", e.message);
   }
 }
-$("importButton").onclick = importFiles;
+function closeImportSources(restoreFocus = false) {
+  $("importSources").hidden = true;
+  $("importButton").setAttribute("aria-expanded", "false");
+  if (restoreFocus) $("importButton").focus();
+}
+$("importButton").onclick = () => {
+  if (!$("importSources").hidden) return closeImportSources();
+  closeProject();
+  $("importSources").hidden = false;
+  $("importButton").setAttribute("aria-expanded", "true");
+  $("importLocal").focus();
+};
+$("importLocal").onclick = () => { closeImportSources(); importFiles(); };
+$("importGoogle").onclick = () => { closeImportSources(); openGoogle(false); };
+document.addEventListener("pointerdown", event => {
+  if (!event.target.closest("#importActions")) closeImportSources();
+});
+$("importActions").addEventListener("focusout", event => {
+  if (!$("importActions").contains(event.relatedTarget)) closeImportSources();
+});
 $("emptyImport").onclick = importFiles;
 $("search").oninput = drawRecipes;
 $("recipeScene").onchange = drawRecipes;
@@ -796,7 +847,7 @@ function selectWorkspaceTab(next) {
   pendingMask=null;toolOperation="new";$("maskType").value="";
   tab = next;
   document.querySelectorAll("[data-tab]").forEach(button => {
-    const active = button.id === "navLab" ? tab !== "edit" : tab === button.dataset.tab;
+    const active = button.dataset.tab === (tab === "masks" && button.closest(".workspace-nav") ? "edit" : tab);
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
@@ -805,6 +856,13 @@ function selectWorkspaceTab(next) {
 document.querySelectorAll("[data-tab]").forEach(button => {
   button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
   button.onclick = () => selectWorkspaceTab(button.dataset.tab);
+});
+document.querySelectorAll("[data-tool]").forEach(button => {
+  button.onclick = () => {
+    group = button.dataset.tool;
+    if (tab === "edit") drawControls();
+    else selectWorkspaceTab("edit");
+  };
 });
 document.querySelectorAll("[data-group]").forEach(
   (b) =>
@@ -913,7 +971,12 @@ function endLeak() {
 }
 $("preview").onpointerup = endLeak;
 $("preview").onpointercancel = endLeak;
+function showProjectStatus(text) {
+  $("projectSaved").textContent = text;
+  $("projectSaved").hidden = !text;
+}
 function saveSoon() {
+  showProjectStatus("Guardando…");
   clearTimeout(saveTimer);
   $("saveStatus").hidden = true;
   saveTimer = setTimeout(flushSave, 500);
@@ -929,10 +992,12 @@ function flushSave() {
     .then(() => api.autosave(copy))
     .then(() => {
       saveError = null;
+      showProjectStatus("Guardado");
       $("saveStatus").hidden = true;
     })
     .catch((e) => {
       saveError = e;
+      showProjectStatus("Sin guardar");
       $("saveStatus").hidden = false;
       $("saveStatus").textContent = "No se pudo guardar la sesión";
     });
@@ -961,6 +1026,7 @@ function closeProject() {
   $("projectButton").setAttribute("aria-expanded","false");
 }
 $("projectButton").onclick = () => {
+  closeImportSources();
   $("projectMenu").hidden = !$("projectMenu").hidden;
   $("projectButton").setAttribute("aria-expanded",String(!$("projectMenu").hidden));
 };
@@ -970,6 +1036,7 @@ document.addEventListener("pointerdown", (e) => {
 });
 $("projectName").oninput = () => {
   state.name = $("projectName").value;
+  $("projectTitle").textContent = state.name.trim() || "Sin título";
   saveSoon();
 };
 $("saveProject").onclick = async () => {
@@ -989,6 +1056,7 @@ async function restore(p) {
   clearTimeout(saveTimer);
   resetSyncSelection();
   state.name = p.name;
+  showProjectStatus("Guardado");
   state.files = p.files.map((f) => ({
     ...newFile(f),
     settings: restoreSettings(f, f.settings),
@@ -998,6 +1066,7 @@ async function restore(p) {
   state.activeId = null;
   library.reset();
   $("projectName").value = state.name;
+  $("projectTitle").textContent = state.name || "Sin título";
   if (state.files.length)
     activate(
       state.files.find((f) => f.id === p.activeId)?.id || state.files[0].id,
@@ -1027,7 +1096,9 @@ $("newProject").onclick = async () => {
       state.activeId = null;
       library.reset();
       state.name = "Sin título";
+      showProjectStatus("");
       $("projectName").value = state.name;
+      $("projectTitle").textContent = state.name;
       clearEditor();
       closeProject();
     }
@@ -1076,76 +1147,43 @@ function clearEditor() {
   drawControls();
 }
 let pendingExport = [];
-function closeExportOptions({ restoreFocus = false } = {}) {
-  $("exportOptionsPanel").hidden = true;
-  $("exportOptions").setAttribute("aria-expanded", "false");
-  if (restoreFocus) $("exportOptions").focus();
-}
 function drawExportActions() {
-  const manual = selectedIds(state.files).length;
+  const manual = exportBatch(state.files, "manual").items.length;
   const picked = exportBatch(state.files, "picked").items.length;
-  $("selectedCount").textContent = manual;
-  $("exportManualCount").textContent = `${manual} ${manual === 1 ? "archivo" : "archivos"}`;
-  $("exportPickedCount").textContent = `${picked} ${picked === 1 ? "foto" : "fotos"}`;
-  $("exportButton").disabled = $("exportManualOption").disabled = busy || !manual;
-  $("exportPickedOption").disabled = busy || !picked;
-  $("exportOptions").disabled = busy || (!manual && !picked);
-  if ($("exportOptions").disabled) closeExportOptions();
+  $("selectedCount").textContent = manual || picked;
+  $("exportButton").disabled = busy || (!manual && !picked);
 }
-$("exportOptions").onclick = () => {
-  if (!$("exportOptionsPanel").hidden) {
-    closeExportOptions();
-    return;
-  }
-  closeProject();
-  $("exportOptionsPanel").hidden = false;
-  $("exportOptions").setAttribute("aria-expanded", "true");
-  $("exportOptionsPanel").querySelector("button:not(:disabled)")?.focus();
-};
-$("exportActions").addEventListener("focusout", (e) => {
-  if (!$("exportActions").contains(e.relatedTarget)) closeExportOptions();
-});
-$("exportActions").addEventListener("keydown", (e) => {
-  if ($("exportOptionsPanel").hidden) return;
-  if (e.key === "Escape") {
-    e.preventDefault();
-    e.stopPropagation();
-    closeExportOptions({ restoreFocus: true });
-  }
-});
-document.addEventListener("pointerdown", (e) => {
-  if (!$("exportActions").contains(e.target)) closeExportOptions();
-});
-function openExport(source) {
-  if (busy || $("exportDialog").open) return;
+function showExportBatch(source) {
   const { items, unavailable } = exportBatch(state.files, source);
-  if (!items.length) return;
   pendingExport = items;
   const picked = source === "picked", singular = items.length === 1;
-  $("exportTitle").textContent = picked ? "Exportar elegidas" : "Exportar archivos";
+  $("exportTitle").textContent = `Exportar ${items.length} ${singular ? "archivo" : "archivos"}`;
   $("exportSummary").textContent = picked
-    ? `Vas a exportar ${items.length} ${singular ? "foto elegida" : "fotos elegidas"} del proyecto.`
-    : `Vas a exportar ${items.length} ${singular ? "archivo seleccionado" : "archivos seleccionados"} manualmente.`;
+    ? `${items.length} ${singular ? "foto elegida" : "fotos elegidas"} del proyecto`
+    : `${items.length} ${singular ? "seleccionado" : "seleccionados"} a mano`;
+  $("confirmExport").disabled = !items.length;
   $("exportBatch").open = false;
-  $("exportAdvanced").open = false;
+  if (!$("exportDialog").open) $("exportAdvanced").open = false;
   $("exportBatchList").replaceChildren(...items.map(file => makeEl("li", {}, file.name)));
   const skipped = $("exportUnavailable");
   skipped.hidden = !unavailable.length;
   skipped.textContent = unavailable.length
     ? `Fuera del lote porque no se encontró el original: ${unavailable.map(file => file.name).join(", ")}.`
     : "";
-  $("exportDialog").showModal();
 }
+$("exportSource").onchange = () => showExportBatch($("exportSource").value);
 $("exportButton").onclick = () => {
-  closeExportOptions();
-  openExport("manual");
+  if (busy || $("exportDialog").open) return;
+  const manual = exportBatch(state.files, "manual").items.length;
+  const picked = exportBatch(state.files, "picked").items.length;
+  const source = $("exportSource");
+  source.options[0].disabled = !manual;
+  source.options[1].disabled = !picked;
+  $("exportSourceLabel").hidden = !(manual && picked);
+  source.value = manual ? "manual" : "picked";
+  showExportBatch(source.value);
+  $("exportDialog").showModal();
 };
-for (const [id, source] of [["exportManualOption", "manual"], ["exportPickedOption", "picked"]]) {
-  $(id).onclick = () => {
-    closeExportOptions({ restoreFocus: true });
-    openExport(source);
-  };
-}
 $("closeExport").onclick = () => $("exportDialog").close();
 $("exportDialog").addEventListener("close", () => {
   if (!$("exportDialog").open) pendingExport = [];
@@ -1228,15 +1266,22 @@ async function doExport(files, proxy = false) {
   }
 }
 window.addEventListener("keydown", (e) => {
-  if ($("adjustmentDialog").open || $("exportDialog").open || $("versionDialog").open) return;
+  if (document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") {
     if (syncSelecting) { resetSyncSelection(); drawFiles(); }
     endMask(true);
     cancelMaskTool();
     closeProject();
+    if (!$("importSources").hidden) closeImportSources(true);
     endBefore();
   }
   if (e.ctrlKey || e.metaKey) {
+    const shortcut = { o: "importButton", ",": "settingsButton", e: "exportButton" }[e.key.toLowerCase()];
+    if (shortcut) {
+      e.preventDefault();
+      $(shortcut).click();
+      return;
+    }
     if (e.key.toLowerCase() === "s") {
       e.preventDefault();
       $("saveProject").click();
@@ -1309,7 +1354,8 @@ let googleConnectOnly = false;
 async function updateGoogleSettings() {
   const { connected, destination } = await api.googleSettings();
   $("googleConnectionStatus").textContent = connected ? "Conexión guardada en este equipo" : "Sin conexión";
-  $("googleFolderPath").textContent = destination;
+  $("googleFolderPath").value = destination;
+  $("googleConnectionStatus").classList.toggle("connected", connected);
   $("googleConnect").hidden = connected;
   $("googleDisconnect").hidden = !connected;
 }
@@ -1327,7 +1373,7 @@ function openGoogle(connectOnly) {
   googleConnectOnly = connectOnly;
   $("googleDialogTitle").textContent = connectOnly ? "Conectar con Google" : "Importar desde Google Fotos";
   $("googleImportHelp").hidden = connectOnly;
-  $("settingsDialog").close();
+  if ($("settingsDialog").open) $("settingsDialog").close();
   $("googleDialog").showModal();
   startGoogleImport();
 }
@@ -1503,6 +1549,15 @@ function drawMasks(){
   if(maskPicker?.op==='new')$('newMaskTools').append(maskToolPicker('new'));
   $('maskList').replaceChildren(...masks.map(m=>maskGroupCard(m)));
   const box=$('maskControls');box.replaceChildren();
+  const scope = $("maskScope");
+  const mask = chosenMask();
+  const scopedShape = chosenComponent()?.shape;
+  const shapeNames = { radial: "Radial", linear: "Lineal", brush: "Pincel", luminanceRange: "Luminosidad" };
+  scope.hidden = tab !== "masks" || !mask || Boolean(pendingMask);
+  scope.textContent = mask ? [mask.name, shapeNames[scopedShape?.kind]].filter(Boolean).join(" · ") : "";
+  $("workspace").classList.toggle("mask-active", !scope.hidden);
+  $("viewerMaskScope").hidden = scope.hidden;
+  $("viewerMaskScope").textContent = scope.textContent;
   if(pendingMask){
     const help=makeEl('div',{className:'mask-tool-hint'});
     help.append(makeEl('p',{},(toolOperation==='new'?'Nueva máscara. ':({add:'Añadir zona. ',subtract:'Restar zona. ',intersect:'Intersectar zona. '}[toolOperation]))+(pendingMask==='brush'?'Pintá sobre la fotografía.':'Hacé clic y arrastrá sobre la fotografía.')),makeEl('button',{className:'plain'},'Cancelar'));
@@ -1730,10 +1785,23 @@ function fitPreview(){
 let viewZoom=1,viewPan={x:0,y:0};
 function applyZoom(){
   $('imageWrap').style.transform=`translate(${viewPan.x}px, ${viewPan.y}px) scale(${viewZoom})`;
-  $('zoomReset').textContent=Math.round(viewZoom*100)+'%';$('photoArea').classList.toggle('zoomed',viewZoom>1);queueMaskPaint();
+  $('zoomReset').setAttribute('aria-pressed', String(viewZoom === actualZoom()));$('photoArea').classList.toggle('zoomed',viewZoom>1);queueMaskPaint();
 }
 function resetZoom(){viewZoom=1;viewPan={x:0,y:0};applyZoom();}
-$('zoomReset').onclick=resetZoom;
+function actualZoom() {
+  const width = $("preview").clientWidth;
+  return width && current()?.width ? clamp(current().width / width, 1, 8) : 1;
+}
+function centerZoom(next) {
+  if (!current() || busy) return;
+  viewZoom = clamp(next, 1, 8);
+  viewPan = { x: 0, y: 0 };
+  applyZoom();
+}
+$("zoomFit").onclick = resetZoom;
+$("zoomReset").onclick = () => centerZoom(actualZoom());
+$("zoomOut").onclick = () => centerZoom(viewZoom / 1.25);
+$("zoomIn").onclick = () => centerZoom(viewZoom * 1.25);
 $('imageWrap').parentElement.addEventListener('wheel',e=>{
   if(!e.ctrlKey)return;e.preventDefault();
   if(!current()||maskDrag||busy)return;
@@ -1769,17 +1837,20 @@ function endPhotoPan(e){
 }
 for(const event of ['pointerup','pointercancel','lostpointercapture'])photoArea.addEventListener(event,endPhotoPan,true);
 $('preview').title='Ctrl + rueda: zoom. Arrastrá para mover. Con una herramienta activa, mantené Espacio.';
-let panelState={filters:true,files:true};
-try{const saved=JSON.parse(localStorage.getItem('filmlab.workspace.panels'));if(saved)panelState={filters:saved.filters===true,files:saved.files===true};}catch{}
+let panelState={filters:false,files:true,inspector:true};
+try{const saved=JSON.parse(localStorage.getItem('filmlab.workspace.panels'));if(saved)panelState={filters:saved.filters===true,files:saved.files===true,inspector:saved.inspector!==false};}catch{}
 function drawWorkspace(){
   $('workspace').classList.toggle('filters-open',panelState.filters);$('filtersPanel').hidden=!panelState.filters;$('filesPanel').hidden=!panelState.files;
+  $("workspace").classList.toggle("inspector-closed", !panelState.inspector);
+  $("toggleInspector").setAttribute("aria-expanded", String(panelState.inspector));
+  $("toggleInspector").setAttribute("aria-label", panelState.inspector ? "Ocultar herramientas" : "Mostrar herramientas");
   recipePreviews.setEnabled(panelState.filters);
   $('toggleFilters').setAttribute('aria-expanded',String(panelState.filters));$('toggleFilters').title=panelState.filters?'Ocultar filtros':'Mostrar filtros';
   $('toggleFilters').setAttribute('aria-label',$('toggleFilters').title);
   for (const id of ['toggleFiles']) $(id).setAttribute('aria-expanded',String(panelState.files));
-  requestAnimationFrame(queueMaskPaint);
+  requestAnimationFrame(() => { fitPreview(); queueMaskPaint(); });
 }
-for(const [id,key]of [['toggleFilters','filters'],['toggleFiles','files']])$(id).onclick=()=>{if(libraryOpen()){showEditor();if(id==='navFiles'){panelState.files=true;}else panelState[key]=!panelState[key];}else panelState[key]=!panelState[key];drawWorkspace();try{localStorage.setItem('filmlab.workspace.panels',JSON.stringify(panelState));}catch{}};
+for(const [id,key]of [['toggleFilters','filters'],['toggleFiles','files'],['toggleInspector','inspector']])$(id).onclick=()=>{if(libraryOpen())showEditor();panelState[key]=!panelState[key];drawWorkspace();try{localStorage.setItem('filmlab.workspace.panels',JSON.stringify(panelState));}catch{}};
 const libraryOpen = () => !$("library").hidden;
 function showLibrary() {
   if (busy) return;
@@ -1807,7 +1878,7 @@ function showEditor(refresh = true) {
   $("navLibrary").classList.remove("active");
   $("navLibrary").setAttribute("aria-pressed", "false");
   document.querySelectorAll(".workspace-nav [data-tab]").forEach(button => {
-    const selected = button.id === "navLab" ? tab !== "edit" : tab === button.dataset.tab;
+    const selected = button.dataset.tab === (tab === "masks" ? "edit" : tab);
     button.classList.toggle("active", selected);
     button.setAttribute("aria-pressed", String(selected));
   });
