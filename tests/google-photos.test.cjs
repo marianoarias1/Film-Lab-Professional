@@ -12,7 +12,7 @@ test('OAuth uses loopback, state, PKCE S256 and keeps token outside renderer',as
  assert.equal(token,'test-token');
 });
 test('Picker downloads paginated selected items, renames from actual MIME, reports failures, cleans session',async()=>{
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fl-google-'));let deleted=false;const status=[];
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fl-google-'));let deleted=false;let browserCallback;let browserOpens=0;const status=[];
  const fetcher=async(url,options)=>{
  if(url.includes('oauth2.googleapis.com'))return Response.json({access_token:'t'});
  assert.equal(options.headers.Authorization,'Bearer t');
@@ -22,7 +22,17 @@ test('Picker downloads paginated selected items, renames from actual MIME, repor
  if(url.endsWith('=d'))return new Response(new Uint8Array([255,216,255]),{headers:{'content-type':'image/jpeg'}});
  if(url.endsWith('=dv'))return new Response('video',{headers:{'content-type':'video/mp4'}});
  throw Error('Unexpected route');};
- try{const result=await importPhotos({destination:dir,signal:new AbortController().signal,onStatus:s=>status.push(s),fetcher,openExternal:async value=>{const u=new URL(value);if(u.hostname==='accounts.google.com')await fetch(u.searchParams.get('redirect_uri')+'?'+new URLSearchParams({state:u.searchParams.get('state'),code:'test'}));}});
+ try{const result=await importPhotos({destination:dir,signal:new AbortController().signal,onStatus:s=>status.push(s),fetcher,openExternal: value => {
+   browserOpens++;
+   const u = new URL(value);
+   assert.equal(u.hostname, 'accounts.google.com');
+   const query = new URLSearchParams({state: u.searchParams.get('state'), code: 'test'});
+   browserCallback = fetch(u.searchParams.get('redirect_uri') + '?' + query, {redirect: 'manual'});
+ }});
+ const response = await browserCallback;
+ assert.equal(browserOpens, 1);
+ assert.equal(response.status, 303);
+ assert.equal(response.headers.get('location'), 'https://photos.google.com/picker/test');
  assert.equal(result.paths.length,1);assert.match(result.paths[0],/x\.jpg$/);assert.equal(result.failures.length,2);assert.equal(deleted,true);assert.equal((await fs.readdir(dir)).some(n=>n.endsWith('.part')),false);assert.equal(status.length>0,true);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
@@ -34,4 +44,34 @@ test('URL allowlist and names reject arbitrary network targets and traversal',()
  assert.throws(()=>trusted('http://lh3.googleusercontent.com/a','media'));
  assert.throws(()=>trusted('https://evil.test/picker','picker'));
  assert.equal(safeName('C:\\folder\\image.jpg'),'image.jpg');assert.equal(seconds('2.5s',1),2500);
+});
+
+test('remembered Google connection opens the Picker without a new authorization', async () => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fl-google-'));
+ const opened = [];
+ const picker = 'https://photos.google.com/picker/test';
+ try {
+   const result = await importPhotos({
+     destination: dir,
+     signal: new AbortController().signal,
+     refreshToken: 'saved-refresh-token',
+     openExternal: url => opened.push(url),
+     fetcher: async (url, options) => {
+       if (url === 'https://oauth2.googleapis.com/token') {
+         assert.equal(options.body.get('grant_type'), 'refresh_token');
+         assert.equal(options.body.get('refresh_token'), 'saved-refresh-token');
+         return Response.json({ access_token: 'renewed' });
+       }
+       assert.equal(options.headers.Authorization, 'Bearer renewed');
+       if (options.method === 'DELETE') return new Response(null, { status: 204 });
+       if (url.endsWith('/sessions')) return Response.json({ id: 'session', pickerUri: picker, mediaItemsSet: true });
+       if (url.includes('/mediaItems?')) return Response.json({ mediaItems: [] });
+       throw new Error('Unexpected request');
+     },
+   });
+   assert.deepEqual(opened, [picker]);
+   assert.deepEqual(result.paths, []);
+ } finally {
+   await fs.rm(dir, { recursive: true, force: true });
+ }
 });

@@ -20,7 +20,7 @@ export function analyzeRGB(pixels, width, height, withWave = false) {
       }
     }
   }
-  return { histogram, wave, height };
+  return { histogram, wave, width, height };
 }
 
 function plotHistogram(ctx, bins, x, y, w, h, compact) {
@@ -44,23 +44,32 @@ function plotHistogram(ctx, bins, x, y, w, h, compact) {
 }
 
 function plotWave(ctx, raster, sample, mode, x, y, w, h) {
-  const { wave, height } = sample;
+  const { wave, width: sampleWidth, height } = sample;
   if (!wave) return;
   const width = mode === "parade" ? BINS * 3 : BINS;
   raster.width = width;
   raster.height = BINS;
   const rc = raster.getContext("2d");
   const frame = rc.createImageData(width, BINS);
-  const gain = Math.max(3, height / 18);
+  // Normalize by the number of source pixels in each horizontal bin.
+  const samplesPerColumn = Array.from({ length: BINS }, (_, column) =>
+    height * (Math.ceil((column + 1) * sampleWidth / BINS) -
+      Math.ceil(column * sampleWidth / BINS)));
   for (let c = 0; c < 3; c++) {
     const color = CHANNELS[c];
     for (let i = 0; i < wave[c].length; i++) {
       const n = wave[c][i];
       if (!n) continue;
-      const col = i % BINS + (mode === "parade" ? c * BINS : 0);
+      const column = i % BINS;
+      const col = column + (mode === "parade" ? c * BINS : 0);
       const p = (Math.floor(i / BINS) * width + col) * 4;
-      const energy = 1 - Math.exp(-Math.sqrt(n / gain) * 1.7);
-      for (let k = 0; k < 3; k++) frame.data[p + k] += Math.round(color[k] * energy);
+      const density = Math.sqrt(n / samplesPerColumn[column]);
+      const intensity = .72 * density / (density + .18);
+      // Screen blending lets traces overlap without clipping to solid white.
+      for (let k = 0; k < 3; k++) {
+        const previous = frame.data[p + k];
+        frame.data[p + k] = previous + (255 - previous) * color[k] * intensity / 255;
+      }
       frame.data[p + 3] = 255;
     }
   }

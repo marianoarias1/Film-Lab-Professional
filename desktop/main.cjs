@@ -7,11 +7,11 @@ const {
   net,
   Menu,
   shell,
+  safeStorage,
 } = require("electron");
 const path = require("node:path");
-const { importPhotos, CLIENT_ID } = require("./google-photos.cjs");
+const { authorize, importPhotos } = require("./google-photos.cjs");
 let googleImport = null;
-let googleSecret;
 const fs = require("node:fs/promises");
 const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
@@ -20,7 +20,7 @@ const { performance } = require("node:perf_hooks");
 const { PreviewMetrics } = require("./preview-metrics.cjs");
 const previewMetrics = new PreviewMetrics();
 const { Engine } = require("./engine.cjs");
-const { ProjectStore, ENGINE } = require("./project-store.cjs");
+const { ProjectStore, ENGINE, atomicWrite } = require("./project-store.cjs");
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "filmlab",
@@ -242,21 +242,91 @@ app.whenReady().then(async () => {
     if (result.canceled) return [];
     return registerImports(result.filePaths);
   });
-  ipcMain.handle("google-config",async()=>{
-    const choice=await dialog.showOpenDialog(win,{title:"Elegí el JSON OAuth de aplicación de escritorio (solo se usa en esta sesión)",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
-    if(choice.canceled)return false;
-    const data=JSON.parse(await fs.readFile(choice.filePaths[0],"utf8"));
-    if(data.installed?.client_id!==CLIENT_ID || typeof data.installed?.client_secret!=="string")throw new Error("El JSON debe ser de escritorio y pertenecer al Client ID configurado.");
-    googleSecret=data.installed.client_secret;return true;
+  const googlePreferences = path.join(app.getPath("userData"), "google-photos-preferences.json");
+  async function googleDestination() {
+    const contents = await fs.readFile(googlePreferences, "utf8").catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return "{}";
+    });
+    const { destination } = JSON.parse(contents);
+    return typeof destination === "string" && path.isAbsolute(destination)
+      ? destination
+      : path.join(app.getPath("documents"), "FilmLab Professional", "Google Fotos");
+  }
+  ipcMain.handle("google-choose-folder", async () => {
+    const choice = await dialog.showOpenDialog(win, {
+      title: "Carpeta de importación de Google Fotos",
+      defaultPath: await googleDestination(),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (choice.canceled) return null;
+    const destination = choice.filePaths[0];
+    await atomicWrite(googlePreferences, { destination });
+    return destination;
+  });
+  const googleConnection = path.join(app.getPath("userData"), "google-photos-connection.json");
+  async function disconnectGoogle() {
+    await fs.rm(googleConnection, { force: true });
+  }
+  async function googleRefreshToken() {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    try {
+      const data = JSON.parse(await fs.readFile(googleConnection, "utf8"));
+      return safeStorage.decryptString(Buffer.from(data.refreshToken, "base64"));
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      if (error.code) throw error;
+      return null;
+    }
+  }
+  async function rememberGoogle(refreshToken) {
+    const encrypted = safeStorage.encryptString(refreshToken);
+    await atomicWrite(googleConnection, { refreshToken: encrypted.toString("base64") });
+  }
+  ipcMain.handle("google-settings", async () => ({
+    destination: await googleDestination(),
+    connected: Boolean(await googleRefreshToken()),
+  }));
+  ipcMain.handle("google-disconnect", async () => {
+    if (googleImport) throw new Error("Esperá a que termine la conexión o la importación.");
+    await disconnectGoogle();
   });
   ipcMain.handle("google-cancel",()=>{googleImport?.abort();return true;});
-  ipcMain.handle("google-import",async()=>{
+  ipcMain.handle("google-import", async (_, connectOnly = false) => {
     if(googleImport)throw new Error("Ya hay una importación de Google Fotos en curso.");
-    const choice=await dialog.showOpenDialog(win,{title:"Dónde guardar las copias de Google Fotos",properties:["openDirectory","createDirectory"]});
-    if(choice.canceled)return {files:[],failures:[]};
-    const controller=new AbortController();googleImport=controller;
-    try{
-      const result=await importPhotos({openExternal:url=>shell.openExternal(url),destination:choice.filePaths[0],signal:controller.signal,secret:googleSecret,onStatus:text=>sendToWindow("google-status",text)});
+    const controller = new AbortController();
+    googleImport = controller;
+    try {
+      const secret = app.isPackaged
+        ? await fs.readFile(path.join(process.resourcesPath, "google-photos-oauth.txt"), "utf8").catch(error => {
+          if (error.code !== "ENOENT") throw error;
+          return "";
+        })
+        : process.env.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET;
+      if (!secret?.trim()) throw new Error("Google Fotos no está configurado en esta versión de FilmLab Professional.");
+      const onRefreshToken = safeStorage.isEncryptionAvailable() ? rememberGoogle : undefined;
+      if (connectOnly === true) {
+        if (!onRefreshToken) throw new Error("No pudimos habilitar el almacenamiento protegido en este equipo.");
+        await authorize({
+          openExternal: url => shell.openExternal(url), signal: controller.signal,
+          secret: secret.trim(), onRefreshToken,
+        });
+        if (!(await googleRefreshToken())) throw new Error("Google no habilitó una conexión persistente.");
+        return { connected: true };
+      }
+      const destination = await googleDestination();
+      controller.signal.throwIfAborted();
+      await fs.mkdir(destination, { recursive: true });
+      const result = await importPhotos({
+        openExternal: url => shell.openExternal(url),
+        destination,
+        signal: controller.signal,
+        secret: secret.trim(),
+        refreshToken: await googleRefreshToken(),
+        onRefreshToken,
+        onExpired: disconnectGoogle,
+        onStatus: text => sendToWindow("google-status", text),
+      });
       return {...result,paths:undefined,files:await registerImports(result.paths)};
     }finally{googleImport=null;}
   });
@@ -558,7 +628,7 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(__dirname, "..", "ui", "index.html"));
 });
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => {googleImport?.abort();googleSecret=undefined;engine?.stop();});
+app.on("before-quit", () => {googleImport?.abort();engine?.stop();});
 app.on("will-quit", () => {
   fs.rm(cache, { recursive: true, force: true }).catch(() => {});
 });

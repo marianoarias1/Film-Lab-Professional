@@ -21,10 +21,10 @@ function seconds(value, fallback) {
 function safeName(name) {
   return path.basename(String(name || "archivo").replace(/\\/g,"/")).replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").replace(/[. ]+$/,"").slice(0,120) || "archivo";
 }
-async function authorize({openExternal, signal, fetcher = fetch, secret}) {
+async function authorize({openExternal, signal, fetcher = fetch, secret, pickerForToken, onRefreshToken}) {
   const state = crypto.randomBytes(32).toString("base64url");
   const verifier = crypto.randomBytes(48).toString("base64url");
-  let resolveCode, rejectCode;
+  let resolveCode, rejectCode, callbackResponse;
   const codePromise = new Promise((resolve,reject)=>{resolveCode=resolve;rejectCode=reject;});
   // Register before opening browser; never log codes, tokens, or callback URLs.
   codePromise.catch(()=>{});
@@ -36,7 +36,9 @@ async function authorize({openExternal, signal, fetcher = fetch, secret}) {
     if(u.searchParams.has("error")){res.end("Autorización cancelada. Volvé a Film Lab.");rejectCode(new Error("Google no autorizó el acceso. Revisá el usuario de prueba y los permisos."));return;}
     const code=u.searchParams.get("code");
     if(!code){res.writeHead(400).end("Falta el código.");return;}
-    res.end("Listo. Podés volver a Film Lab Professional.");resolveCode(code);
+    if (callbackResponse) { res.writeHead(409).end("Ya estamos conectando con Google Fotos."); return; }
+    callbackResponse = res;
+    resolveCode(code);
   });
   const abort=()=>rejectCode(new Error("Conexión cancelada."));
   signal.addEventListener("abort",abort,{once:true});
@@ -46,10 +48,12 @@ async function authorize({openExternal, signal, fetcher = fetch, secret}) {
     await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
     const redirect = `http://127.0.0.1:${server.address().port}/oauth/callback`;
     const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-    url.search = new URLSearchParams({client_id:CLIENT_ID,redirect_uri:redirect,response_type:"code",scope:SCOPE,state,code_challenge:crypto.createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",access_type:"online",prompt:"select_account"}).toString();
+    url.search = new URLSearchParams({client_id:CLIENT_ID,redirect_uri:redirect,response_type:"code",scope:SCOPE,state,code_challenge:crypto.createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",access_type: onRefreshToken ? "offline" : "online", prompt: onRefreshToken ? "consent select_account" : "select_account"}).toString();
     timer=setTimeout(()=>rejectCode(new Error("Se agotó el tiempo para iniciar sesión. Volvé a intentarlo.")),300000);
-    await openExternal(url.href);
+    Promise.resolve(openExternal(url.href)).catch(rejectCode);
     const code = await codePromise;
+    clearTimeout(timer);
+    signal.throwIfAborted();
     const body = new URLSearchParams({client_id:CLIENT_ID,code,code_verifier:verifier,redirect_uri:redirect,grant_type:"authorization_code"});
     if(secret) body.set("client_secret",secret);
     const r=await fetcher("https://oauth2.googleapis.com/token",{method:"POST",body,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});
@@ -64,10 +68,25 @@ async function authorize({openExternal, signal, fetcher = fetch, secret}) {
       throw new Error(`Google rechazó el intercambio del código por el token (${code}; HTTP ${r.status}). Detalle: ${detail}`);
     }
     if(data.scope && !data.scope.split(" ").includes(SCOPE)) throw new Error("Falta autorizar el permiso de Google Fotos.");
+    if (onRefreshToken && data.refresh_token) await onRefreshToken(data.refresh_token);
+    if (pickerForToken) {
+      const location = await pickerForToken(data.access_token);
+      signal.throwIfAborted();
+      callbackResponse.writeHead(303, { Location: trusted(location, "picker"), "Referrer-Policy": "no-referrer" }).end();
+    } else {
+      callbackResponse.end("Listo. Podés volver a Film Lab Professional.");
+    }
     return data.access_token;
-  } finally {clearTimeout(timer);signal.removeEventListener("abort",abort);server.close();server.closeAllConnections?.();}
+  } finally {
+    if (callbackResponse && !callbackResponse.writableEnded) {
+      callbackResponse.writeHead(500).end("No pudimos abrir Google Fotos. Volvé a Film Lab Professional para ver el detalle.");
+    }
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+    server.close();
+  }
 }
-async function importPhotos({openExternal,destination,signal,onStatus=()=>{},fetcher=fetch,secret}) {
+async function importPhotos({openExternal,destination,signal,onStatus=()=>{},fetcher=fetch,secret,refreshToken,onRefreshToken,onExpired}) {
   let token, session;
   const downloaded=[], failures=[];
   const api = async (route,method="GET",body,cleanup=false)=>{
@@ -76,11 +95,34 @@ async function importPhotos({openExternal,destination,signal,onStatus=()=>{},fet
     return r.status===204 ? {} : r.json();
   };
   try {
-    onStatus("Iniciá sesión en el navegador…");
-    token=await authorize({openExternal,signal,fetcher,secret});
-    session=await api("sessions","POST",{});
-    if(!session.id) throw new Error("Google no creó una sesión de selección.");
-    await openExternal(trusted(session.pickerUri,"picker"));
+    async function createPicker(accessToken) {
+      token = accessToken;
+      session = await api("sessions", "POST", {});
+      if (!session.id) throw new Error("Google no creó una sesión de selección.");
+      return trusted(session.pickerUri, "picker");
+    }
+    if (refreshToken) {
+      const body = new URLSearchParams({
+        client_id: CLIENT_ID, refresh_token: refreshToken, grant_type: "refresh_token",
+      });
+      if (secret) body.set("client_secret", secret);
+      const response = await fetcher("https://oauth2.googleapis.com/token", {
+        method: "POST", body, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+      });
+      const data = await response.json();
+      if (data.error === "invalid_grant") {
+        await onExpired?.();
+      } else if (!response.ok || !data.access_token) {
+        throw new Error("No pudimos renovar la conexión con Google Fotos. Volvé a intentarlo.");
+      } else {
+        if (data.refresh_token) await onRefreshToken?.(data.refresh_token);
+        await openExternal(await createPicker(data.access_token));
+      }
+    }
+    if (!session) {
+      onStatus("Iniciá sesión en el navegador…");
+      await authorize({ openExternal, signal, fetcher, secret, onRefreshToken, pickerForToken: createPicker });
+    }
     onStatus("Elegí fotografías en Google Fotos y presioná Listo. Después volvé a Film Lab.");
     const deadline=Date.now()+Math.min(seconds(session.pollingConfig?.timeoutIn,600000),1800000);
     while(!session.mediaItemsSet){

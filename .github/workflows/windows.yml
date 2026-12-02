@@ -44,6 +44,7 @@ jobs:
       - run: npm run test:native
       - run: npm run build:win
         env:
+          FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET: ${{ github.ref == 'refs/heads/main' && secrets.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET || '' }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - run: npm run test:glow
       - run: npm run test:detail
