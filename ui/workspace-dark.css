@@ -556,7 +556,7 @@ main.workspace.filters-open.inspector-closed { grid-template-columns: clamp(198p
 .zoom-controls button { min-height: 30px; }
 .viewer-controls #zoomReset { border-left: 0; }
 .mask-scope { color: #e3be87; background: #382e23; border: 1px solid #67533b; border-radius: 6px; padding: 7px 9px; font-size: 11px; }
-.viewer-mask-scope { position: absolute; left: 12px; top: 12px; z-index: 2; pointer-events: none; }
+.viewer-mask-scope { position: absolute; left: 12px; bottom: 12px; margin: 0; z-index: 2; pointer-events: none; }
 .mask-active #maskControls input[type="range"]::-webkit-slider-thumb { background: #e3be87; }
 .slider-heading { display: flex; gap: 5px; align-items: center; }
 .slider-heading label { display: inline; }
