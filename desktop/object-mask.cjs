@@ -149,7 +149,7 @@ function selector(dir) {
     try {
       const ort = require('onnxruntime-node');
       sessions ??= await Promise.all(models.map(async model =>
-        ort.InferenceSession.create(await weights(dir,model), {intraOpNumThreads:4, executionProviders:['cpu']})));
+        ort.InferenceSession.create(await weights(dir,model), {enableCpuMemArena:false,enableMemPattern:false,intraOpNumThreads:4, executionProviders:['cpu']})));
       const [encoder,decoder] = sessions;
       async function predict(rgba,w,h,points,cache) {
         const key = createHash('sha256').update(rgba).digest('hex') + ':' + w;

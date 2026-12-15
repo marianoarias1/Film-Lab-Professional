@@ -700,7 +700,7 @@ function activate(id) {
   previewRevision++;
   previewQueue.invalidate();
   originalUrl = null;
-  objectSource=null;sceneResult=null;sceneHover=null;
+  objectSource=null;sceneRequest=null;sceneResult=null;sceneHover=null;
   previewUrl = null;
   previewAspect=null;
   $("preview").hidden = true;
@@ -846,6 +846,7 @@ function selectWorkspaceTab(next) {
   detailInspector.close();
   endMask(true);
   pendingMask=null;toolOperation="new";$("maskType").value="";
+  sceneRequest=null;
   tab = next;
   document.querySelectorAll("[data-tab]").forEach(button => {
     const active = button.dataset.tab === (tab === "masks" && button.closest(".workspace-nav") ? "edit" : tab);
@@ -1134,7 +1135,7 @@ function clearEditor() {
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
-  objectSource=null;sceneResult=null;sceneHover=null;
+  objectSource=null;sceneRequest=null;sceneResult=null;sceneHover=null;
   previewUrl = null;
   originalUrl = null;
   $("preview").hidden = true;
@@ -1477,6 +1478,7 @@ $('addMask').onclick=()=>{
 };
 
 function openMaskPicker(op,maskId=null){
+  sceneRequest=null;
   objectEpoch++;
   endMask(true);pendingMask=null;hoverMask=null;toolOperation=op;
   if(maskId!==null)activeMaskId=maskId;
@@ -1543,9 +1545,10 @@ function maskGroupCard(m){
   return card;
 }
 // Keep one photo's suggestions outside the project and undo stack.
-let sceneEnabled=false,sceneJob=null,sceneResult=null,sceneHover=null;
+let sceneRequest=null,sceneEnabled=false,sceneJob=null,sceneResult=null,sceneHover=null;
 try{sceneEnabled=localStorage.getItem('filmlab.scene')==='on';}catch{}
 function setSceneEnabled(enabled){
+  sceneRequest=null;
   sceneEnabled=enabled;
   try{localStorage.setItem('filmlab.scene',enabled?'on':'off');}catch{}
   sceneResult=null;sceneHover=null;
@@ -1565,7 +1568,7 @@ async function analyzePhoto(file){
     ctx.drawImage(img,0,0,width,height);
     const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
     const items=await api.detectScene({rgba,width,height});
-    if(relevant())sceneResult={file,items};
+    if(relevant())sceneResult={file,items,image:{rgba,width,height}};
   }catch(error){
     if(relevant())sceneResult={file,error:error.message==='panorama'?'La foto es demasiado panorámica. Usá Objeto.':'No se pudo analizar. Verificá la conexión para la primera descarga o usá Objeto.'};
   }finally{
@@ -1573,6 +1576,35 @@ async function analyzePhoto(file){
     drawScene();
   }
 }
+async function chooseSuggestion(item,label,invert){
+  const scene=sceneResult,file=current();
+  if(!scene||scene.file!==file||sceneRequest||busy||maskDrag||selectingObject||pendingMask)return;
+  if((file.settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
+  const job=sceneRequest={label};
+  const snapshot=JSON.stringify(file.settings);
+  maskPicker=null;hoverMask=null;
+  drawMasks();
+  let failed=false;
+  try{
+    if(!item.checked){
+      const raster=await api.refineScene({...scene.image,raster:item.shape.raster});
+      if(sceneRequest!==job)return;
+      if(raster)item.shape={...item.shape,raster};
+      item.checked=true;
+    }
+  }catch{failed=true;}
+  if(sceneRequest!==job)return;
+  sceneRequest=null;
+  if(scene!==sceneResult||current()!==file||tab!=='masks'||busy||pendingMask||maskDrag||
+      JSON.stringify(file.settings)!==snapshot){drawMasks();return;}
+  toolOperation='new';$('maskOutline').checked=true;
+  maskEdit(list=>{
+    const m=makeMask(structuredClone(item.shape));
+    m.name=label;m.invert=invert;list.push(m);activeMaskId=m.id;activeComponent=0;
+  });
+  if(failed)toast('Se usó la detección inicial. No se pudo ejecutar SlimSAM.');
+}
+
 function drawScene(){
   const panel=$('sceneMasks'),file=current();
   sceneHover=null;
@@ -1588,8 +1620,13 @@ function drawScene(){
     b.onclick=fn;parent.append(b);return b;
   };
   if(!sceneEnabled){
-    note('Detectá sujetos, cielo y más en tu equipo. Descarga inicial de 87 MB.');
+    note('Análisis local de 87 MB. Al elegir una zona se descarga SlimSAM (14 MB) si todavía no está instalado.');
     action(panel,'Activar detección',()=>setSceneEnabled(true));return;
+  }
+  if(sceneRequest){
+    note('Refinando contorno · '+sceneRequest.label+'…');
+    action(header,'Cancelar',()=>{sceneRequest=null;drawMasks();}).className='plain';
+    return;
   }
   action(header,'Desactivar',()=>setSceneEnabled(false)).className='plain';
   if(sceneResult?.file!==file){
@@ -1606,15 +1643,8 @@ function drawScene(){
   const grid=makeEl('div',{className:'scene-options'});panel.append(grid);
   function option(item,label,invert=false,key=false){
     const suggestion={visible:true,invert,components:[{shape:item.shape,op:'add',invert:false}]};
-    const b=action(grid,label,()=>{
-      if(busy||file!==current()||maskDrag||selectingObject)return;
-      if((file.settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
-      maskPicker=null;hoverMask=null;toolOperation='new';$('maskOutline').checked=true;
-      maskEdit(list=>{
-        const m=makeMask(structuredClone(item.shape));
-        m.name=label;m.invert=invert;list.push(m);activeMaskId=m.id;activeComponent=0;
-      });
-    });
+    const b=action(grid,label,()=>chooseSuggestion(item,label,invert));
+    b.title='Refinar al seleccionar · SlimSAM (14 MB la primera vez)';
     if(key)b.classList.add('scene-key');
     const show=()=>{if(file===current()&&!maskDrag){sceneHover=suggestion;drawMaskOutline();}};
     const hide=()=>{if(sceneHover===suggestion){sceneHover=null;drawMaskOutline();}};
@@ -1638,7 +1668,7 @@ function drawMasks(){
   $('addMask').textContent=toolOperation==='new'?'+ Crear máscara':'Aplicar rango a la máscara';
   if(activeMaskId!==-1&&!masks.some(m=>m.id===activeMaskId))activeMaskId=masks[0]?.id??null;
   hoverMask=null;
-  $('newMaskGroup').disabled=!f||busy;
+  $('newMaskGroup').disabled=!f||busy||!!sceneRequest;
   $('newMaskTools').replaceChildren();
   if(maskPicker?.op==='new')$('newMaskTools').append(maskToolPicker('new'));
   $('maskList').replaceChildren(...masks.map(m=>maskGroupCard(m)));

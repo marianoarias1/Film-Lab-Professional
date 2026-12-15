@@ -12,3 +12,9 @@ Al abrir Máscaras o cambiar de foto aparecen sugerencias. Pasá el puntero o en
 ## Modelo
 
 [DETR ResNet-50 Panoptic en ONNX FP16](https://huggingface.co/Xenova/detr-resnet-50-panoptic/tree/ea24b2d4e0bfae31f0a1299ba3fb892a2df064de), conversión de Xenova del modelo facebook/detr-resnet-50-panoptic. El código usa los [identificadores panópticos COCO](https://github.com/cocodataset/panopticapi/blob/master/panoptic_coco_categories.json). Los pesos se descargan a la carpeta models de los datos de la aplicación.
+
+## Refinamiento al elegir una sugerencia
+
+Al pasar el puntero se ve la detección inicial sin ejecutar SlimSAM. Al elegir una zona, FilmLab usa hasta cinco puntos interiores y un recuadro para ajustar solo una franja del contorno. La primera vez puede requerir descargar SlimSAM (14 MB). Si el modelo falla o el área compartida cubre menos del 80 % de cualquiera de las dos selecciones, se conserva la inicial.
+
+La sugerencia refinada se reutiliza mientras siga activa esa foto. Sujeto principal y Fondo comparten el mismo resultado. Cancelar descarta la operación aunque la inferencia iniciada pueda terminar en segundo plano. Solo se registra un paso en el historial cuando se crea la máscara.

@@ -108,7 +108,7 @@ function detector(dir){
     try{
       const ort=require('onnxruntime-node');
       session??=await ort.InferenceSession.create(await modelBytes(dir,hash,url),
-        {executionProviders:['cpu'],intraOpNumThreads:4,logSeverityLevel:3});
+        {executionProviders:['cpu'],enableCpuMemArena:false,enableMemPattern:false,intraOpNumThreads:4,logSeverityLevel:3});
       const size=w*h,rgb=new Float32Array(size*3);
       for(let i=0;i<size;i++){
         rgb[i]=(rgba[4*i]/255-.485)/.229;

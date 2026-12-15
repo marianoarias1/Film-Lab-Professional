@@ -228,6 +228,8 @@ app.whenReady().then(async () => {
   const detectScene = require("./scene.cjs").detector(path.join(app.getPath("userData"), "models"));
   ipcMain.handle("detect-scene", (_, payload) => detectScene(payload));
   const selectObject = require("./object-mask.cjs").selector(path.join(app.getPath("userData"), "models"));
+  const {refineSuggestion}=require("./scene-refinement.cjs");
+  ipcMain.handle("refine-scene", (_, payload) => refineSuggestion(selectObject,payload));
   ipcMain.handle("select-object", (_, payload) => selectObject(payload));
   ipcMain.handle("boot", () => ({
     hello,
