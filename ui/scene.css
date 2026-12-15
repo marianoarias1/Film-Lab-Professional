@@ -6,3 +6,8 @@
 #sceneMasks button.scene-key{background:#2b4031;border:1px solid #507058;color:#deefdb}
 #sceneMasks button:is(:hover,:focus-visible){background:#3b5140;border-color:#96bd94}
 #sceneMasks .help{margin:0;line-height:1.45}
+#sceneMasks .scene-portrait{border-top:1px solid #38453b;padding:0;margin:0}
+#sceneMasks .scene-portrait summary{cursor:pointer;color:#c5dfb6;font-size:12px;font-weight:600;padding:9px 0 4px}
+#sceneMasks .scene-portrait summary:is(:hover,:focus-visible){color:#e5f4db}
+#sceneMasks .scene-portrait .scene-options{margin-top:6px;max-height:none}
+#sceneMasks .scene-portrait .help{margin-top:7px}

@@ -79,7 +79,7 @@ module.exports={refineSuggestion};
 
 // One image per batch. The selector reuses the image embedding between
 // prompts. Serialize manual requests with individual passes, not the batch.
-function scenePipeline(detect,select,refine=refineSuggestion){
+function scenePipeline(detect,select,refine=refineSuggestion,portrait=null){
   let active=null,tail=Promise.resolve();
   function selectOne(payload){
     const task=tail.then(()=>select(payload));
@@ -105,7 +105,22 @@ function scenePipeline(detect,select,refine=refineSuggestion){
           failed=true;break;
         }
       }
-      return job.cancelled?null:{items,failed};
+      if(job.cancelled)return null;
+      let portraitFailed=false;
+      if(portrait){
+        const people=items.filter(portrait.eligible);
+        for(let i=0;i<people.length;i++){
+          if(job.cancelled)return null;
+          progress(i+1,people.length,'portrait');
+          try{
+            people[i].parts=await portrait.parse(image,people[i],()=>job.cancelled);
+          }catch{
+            portraitFailed=true;
+            break;
+          }
+        }
+      }
+      return job.cancelled?null:{items,failed,portraitFailed};
     }finally{active=null;}
   }
   return {analyze,selectOne,cancel(){if(active)active.cancelled=true;}};
