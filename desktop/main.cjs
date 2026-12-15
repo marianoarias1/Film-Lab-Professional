@@ -227,9 +227,12 @@ app.whenReady().then(async () => {
   });
   const detectScene = require("./scene.cjs").detector(path.join(app.getPath("userData"), "models"));
   const selectObject = require("./object-mask.cjs").selector(path.join(app.getPath("userData"), "models"));
-  const scene=require("./scene-refinement.cjs").scenePipeline(detectScene,selectObject);
-  ipcMain.handle("detect-scene", (_, payload) => scene.analyze(payload,(index,total)=>
-    sendToWindow("scene-progress",{index,total})));
+  const {portraits,eligible}=require("./portrait.cjs");
+  const scene=require("./scene-refinement.cjs").scenePipeline(detectScene,selectObject,undefined,{
+    eligible,parse:portraits(path.join(app.getPath("userData"), "models"))
+  });
+  ipcMain.handle("detect-scene", (_, payload) => scene.analyze(payload,(index,total,stage)=>
+    sendToWindow("scene-progress",{index,total,stage})));
   ipcMain.on("cancel-scene",()=>scene.cancel());
   ipcMain.handle("select-object", (_, payload) => scene.selectOne(payload));
   ipcMain.handle("boot", () => ({
