@@ -700,6 +700,7 @@ function activate(id) {
   previewRevision++;
   previewQueue.invalidate();
   originalUrl = null;
+  objectSource=null;
   previewUrl = null;
   previewAspect=null;
   $("preview").hidden = true;
@@ -1133,6 +1134,7 @@ function clearEditor() {
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
+  objectSource=null;
   previewUrl = null;
   originalUrl = null;
   $("preview").hidden = true;
@@ -1562,6 +1564,10 @@ function drawMasks(){
   $("viewerMaskScope").textContent = scope.textContent;
   if(pendingMask){
     const help=makeEl('div',{className:'mask-tool-hint'});
+    if(isCorrection()){
+      help.append(makeEl('p',{},selectingObject?'Refinando contorno…':pendingMask==='exclude'?'Hacé clic en la zona que sobra.':'Hacé clic en la parte que falta.'),makeEl('button',{className:'plain'},'Cancelar'));
+      help.lastChild.onclick=cancelMaskTool;box.append(help);return;
+    }
     help.append(makeEl('p',{},(toolOperation==='new'?'Nueva máscara. ':({add:'Añadir zona. ',subtract:'Restar zona. ',intersect:'Intersectar zona. '}[toolOperation]))+(pendingMask==='object'?(selectingObject?'Seleccionando objeto…':'Hacé clic o trazá una línea dentro del objeto. La primera vez se descarga el modelo (14 MB). La foto queda en tu equipo.'):pendingMask==='brush'?'Pintá sobre la fotografía.':'Hacé clic y arrastrá sobre la fotografía.')),makeEl('button',{className:'plain'},'Cancelar'));
     help.lastChild.onclick=cancelMaskTool;box.append(help);
     if(pendingMask==='brush')brushControls(box);
@@ -1590,7 +1596,19 @@ function drawMasks(){
   if(m.components.some(c=>c.shape.kind==='luminanceRange'))box.append(makeEl('p',{className:'help'},'La luminosidad se calcula al revelar. Las guías muestran la zona activa; la superposición verde no se muestra en esta combinación.'));
   const shape=chosenComponent().shape;
   if(shape.kind==='radial')control(box,shape,'feather','Desvanecer',0,100);
-  else if(shape.kind==='object')box.append(makeEl('p',{className:'help'},'Para corregir el contorno, usá Añadir o Restar con el pincel.'));
+  else if(shape.kind==='object'){
+    const actions=makeEl('div',{className:'mask-tool-picker'});
+    for(const [mode,label] of [['include','＋ Incluir'],['exclude','− Excluir']]){
+      const button=makeEl('button',{className:'mask-tool-option',disabled:busy||selectingObject},label);
+      button.onclick=()=>{
+        maskPicker=null;hoverMask=null;pendingMask=mode;toolOperation='new';
+        $('maskOutline').checked=true;drawMasks();
+      };
+      actions.append(button);
+    }
+    box.append(actions,makeEl('p',{className:'help'},'Corregí con un clic dentro de la zona que querés incluir o excluir. Para retoques finos, usá el pincel.'));
+    control(box,shape,'softness','Borde · duro / suave',-100,100);
+  }
   else if(shape.kind==='brush')brushControls(box);
   else if(shape.kind==='luminanceRange'){
     box.append(makeEl('p',{className:'help'},'Selección por luminosidad. La superposición verde se muestra en las máscaras dibujadas.'));
@@ -1653,6 +1671,13 @@ function drawMaskOutline(){
     element('line',{x1:a.x,y1:a.y,x2:z.x,y2:z.y,stroke:'#f5fff8','stroke-width':1,'stroke-dasharray':dashed?'5 4':'none','pointer-events':'none'});
     element('line',{x1:a.x,y1:a.y,x2:z.x,y2:z.y,stroke:'transparent','stroke-width':16},action);
   };
+  if(isCorrection()&&shape?.kind==='object'){
+    for(const p of shape.hint){
+      const x=p.x*b.width,y=p.y*b.height;
+      element('circle',{cx:x,cy:y,r:7,stroke:'white',fill:p.negative?'#9f3533':'#326345','pointer-events':'none'});
+      element('path',{d:'M'+(x-4)+' '+y+'h8'+(p.negative?'':'m-4 -4v8'),stroke:'white','stroke-width':2,'pointer-events':'none'});
+    }
+  }
   if(maskDrag?.samples){
     element('polyline',{points:maskDrag.samples.map(p=>[p.x*b.width,p.y*b.height].join(',')).join(' '),fill:'none',stroke:'#c8efbc','stroke-width':6,'stroke-linecap':'round','stroke-linejoin':'round','pointer-events':'none'});
     return;
@@ -1707,16 +1732,31 @@ new ResizeObserver(()=>{fitPreview();queueMaskPaint();}).observe($('imageWrap'))
 $('preview').addEventListener('load',()=>{fitPreview();queueMaskPaint();});
 const svg=$('maskOverlay');
 function eventPoint(e){const b=svg.getBoundingClientRect();return {x:clamp(e.clientX-b.left,0,b.width),y:clamp(e.clientY-b.top,0,b.height)};}
-let selectingObject=false, objectEpoch=0;
+let selectingObject=false, objectEpoch=0, objectSource=null;
+function isCorrection(){return pendingMask==='include'||pendingMask==='exclude';}
+async function originalForObject(file){
+  if(objectSource?.file===file)return objectSource.img;
+  const img=new Image();
+  img.src=await api.libraryPreview({id:file.id,detail:true});
+  await img.decode();
+  if(current()===file)objectSource={file,img};
+  return img;
+}
 async function finishObject(d,f){
-  const img=$('preview'),epoch=++objectEpoch,op=toolOperation;
+  const preview=$('preview'),epoch=++objectEpoch,op=toolOperation,mode=pendingMask;
+  const component=isCorrection()?chosenComponent():null;
+  if(isCorrection()&&component?.shape.kind!=='object')return;
+  const previous=component?.shape;
+  if(previous?.hint.length>=32){toast('Se alcanzó el límite de puntos. Usá el pincel para continuar.');cancelMaskTool();return;}
   const target=op==='new'?null:chosenMask();
-  if(!previewUrl||img.src!==previewUrl||!img.complete||!img.naturalWidth){
+  if(!previewUrl||preview.src!==previewUrl||!preview.complete||!preview.naturalWidth){
     toast('Esperá a que cargue la fotografía.');return;
   }
   selectingObject=true;
   drawMasks();
   try{
+    const img=await originalForObject(f);
+    if(epoch!==objectEpoch||current()!==f||pendingMask!==mode)return;
     const canvas=document.createElement('canvas'),scale=1024/Math.max(img.naturalWidth,img.naturalHeight);
     const width=canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
     const height=canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
@@ -1724,13 +1764,16 @@ async function finishObject(d,f){
     ctx.drawImage(img,0,0,width,height);
     const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
     const count=Math.min(16,d.samples.length);
-    const points=Array.from({length:count},(_,i)=>d.samples[Math.round(i*(d.samples.length-1)/Math.max(1,count-1))]);
-    const shape=await window.filmLab.selectObject({rgba,width,height,points});
-    if(epoch!==objectEpoch||current()!==f||tab!=='masks'||pendingMask!=='object'||busy||
+    const points=previous?[...previous.hint,{...d.samples[0],negative:mode==='exclude'}]:Array.from({length:count},(_,i)=>d.samples[Math.round(i*(d.samples.length-1)/Math.max(1,count-1))]);
+    const shape=structuredClone(await api.selectObject({rgba,width,height,points}));
+    if(epoch!==objectEpoch||current()!==f||tab!=='masks'||pendingMask!==mode||busy||
+       (component&&(component!==chosenComponent()||component.shape!==previous))||
        op!==toolOperation||(target&&target!==chosenMask())||JSON.stringify(f.settings)!==JSON.stringify(d.before))return;
     pendingMask=null;toolOperation='new';$('maskType').value='';
     maskEdit(list=>{
-      if(target){
+      if(component){
+        component.shape={...shape,softness:previous.softness??0};
+      }else if(target){
         target.components.push({op,invert:false,shape});
         activeComponent=target.components.length-1;
       }else{
@@ -1745,7 +1788,7 @@ async function finishObject(d,f){
 svg.onpointerdown=e=>{
   if(e.button!==0||maskDrag||!current()||busy||before)return;
   const f=current(),b=svg.getBoundingClientRect(),from=eventPoint(e),old=structuredClone(f.settings),previous=activeMaskId;
-  if(pendingMask==='object'){
+  if(pendingMask==='object'||isCorrection()){
     if(selectingObject||f.kind!=='photo')return;
     maskDrag={file:f.id,before:old,samples:[{x:from.x/b.width,y:from.y/b.height}]};
     svg.setPointerCapture(e.pointerId);e.preventDefault();return;
@@ -1773,6 +1816,7 @@ function moveMask(e){
   if(!maskDrag||maskDrag.file!==current()?.id)return;
   const d=maskDrag,b=svg.getBoundingClientRect(),point=eventPoint(e);
   if(d.samples){
+    if(isCorrection())return;
     const last=d.samples.at(-1);
     if(Math.hypot(point.x-last.x*b.width,point.y-last.y*b.height)>=4){
       d.samples.push({x:point.x/b.width,y:point.y/b.height});queueMaskPaint();
@@ -1799,7 +1843,7 @@ function endMask(cancel=false){
   const f=current();
   if(f?.id===d.file){
     if(d.samples){
-      if(!cancel&&pendingMask==='object')void finishObject(d,f);
+      if(!cancel&&(pendingMask==='object'||isCorrection()))void finishObject(d,f);
       else drawMaskOutline();
       return;
     }

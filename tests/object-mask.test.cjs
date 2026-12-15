@@ -41,9 +41,42 @@ test('local SlimSAM click and stroke', {skip:!process.env.FILMLAB_TEST_MODELS}, 
   const select=selector(process.env.FILMLAB_TEST_MODELS);
   const rgba=new Uint8Array(1024*768*4).fill(255);
   for(let i=0;i<1024*768;i++)if(Math.hypot(i%1024-512,Math.floor(i/1024)-384)<220)rgba[i*4+1]=rgba[i*4+2]=0;
-  for(const points of [[{x:.5,y:.5}],[{x:.4,y:.5},{x:.6,y:.5}]]){
+  for(const points of [[{x:.5,y:.5}],[{x:.4,y:.5},{x:.6,y:.5},{x:.8,y:.5,negative:true}]]){
     const result=await select({rgba,width:1024,height:768,points});
     const data=Buffer.from(result.raster,'base64');
-    assert.ok(data.readInt8(32896)>0 && data.readInt8(0)<0);
+    assert.ok(data.readInt8(131328)>0 && data.readInt8(0)<0);
   }
+});
+
+test('dark colour boundary guides upsampling and softness matches engine',async()=>{
+  const {refine}=require('../desktop/object-mask.cjs');
+  const {maskCoverage}=await import('../ui/mask-geometry.js');
+  const rgba=Buffer.alloc(512*512*4);
+  const logits=new Int8Array(65536);
+  for(let i=0;i<65536;i++)logits[i]=i%256<128?32:-32;
+  for(let i=0;i<512*512;i++)rgba.fill(i%512<256?10:32,i*4,i*4+4);
+  const guided=refine(logits,rgba,512,512);
+  const flat=refine(logits,rgba.fill(10),512,512);
+  assert.ok(guided.readInt8(255)>flat.readInt8(255));
+  assert.ok(guided.readInt8(256)<flat.readInt8(256));
+  const shape={kind:'object',raster:guided.toString('base64'),hint:[{x:.2,y:.5},{x:.7,y:.5,negative:true}]};
+  for(const softness of [-50,0,50]){
+    shape.softness=softness;
+    const wire=engineShape('shape',shape);
+    assert.equal(wire.hint.length,1);
+    assert.equal(wire.seg.side,512);
+    const grid=inflateRawSync(Buffer.from(wire.seg.data,'base64'));
+    const alpha=maskCoverage({components:[{shape}]},{width:512,height:512});
+    assert.ok(Math.abs(alpha[255]-1/(1+Math.exp(-grid.readInt8(255)/8)))<1e-6);
+  }
+});
+
+test('zoom only for compact objects and reject a conflicting second pass',()=>{
+  const {detailCrop,consistent}=require('../desktop/object-mask.cjs');
+  const coarse=new Int8Array(65536).fill(-20);
+  for(let y=80;y<176;y++)coarse.fill(20,y*256+80,y*256+176);
+  const crop=detailCrop(coarse,[{x:.5,y:.5}]);
+  assert.ok(crop.size<.6);
+  assert.equal(consistent(coarse,new Int8Array(65536),crop),false);
+  assert.equal(detailCrop(coarse.fill(20),[]),null);
 });

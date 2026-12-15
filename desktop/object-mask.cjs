@@ -23,13 +23,69 @@ async function weights(dir, [name, hash]) {
   return bytes;
 }
 
+function detailCrop(grid,points){
+  let left=1,top=1,right=0,bottom=0;
+  function include(x,y){
+    left=Math.min(left,x);right=Math.max(right,x);
+    top=Math.min(top,y);bottom=Math.max(bottom,y);
+  }
+  for(let i=0;i<grid.length;i++)if(grid[i]>0)include((i%256+.5)/256,((i>>8)+.5)/256);
+  for(const p of points)include(p.x,p.y);
+  const size=Math.max(.2,1.45*Math.max(right-left,bottom-top));
+  if(size>.82)return null;
+  const origin=mid=>Math.min(1-size,Math.max(0,mid-size/2));
+  return {x:origin((left+right)/2),y:origin((top+bottom)/2),size};
+}
+
+function consistent(coarse,fine,crop){
+  let intersection=0,union=0;
+  for(let i=0;i<65536;i++){
+    const x=Math.floor(crop.x*256+(i%256+.5)*crop.size);
+    const y=Math.floor(crop.y*256+((i>>8)+.5)*crop.size);
+    const a=coarse[y*256+x]>0,b=fine[i]>0;
+    if(a||b)union++;
+    if(a&&b)intersection++;
+  }
+  return intersection>.6*union;
+}
+
+// Joint bilateral upsampling. Give nearby samples with matching colours more
+// weight, with a narrower colour range in shadows. Preserve confident interiors.
+function refine(coarse,rgba,w,h,fine,crop){
+  const out=Buffer.alloc(512*512);
+  const pixel=(x,y)=>4*(Math.min(h-1,Math.floor(y*h))*w+Math.min(w-1,Math.floor(x*w)));
+  for(let y=0;y<512;y++)for(let x=0;x<512;x++){
+    const u=(x+.5)/512,v=(y+.5)/512;
+    const inside=fine&&u>=crop.x&&v>=crop.y&&u<crop.x+crop.size&&v<crop.y+crop.size;
+    const grid=inside?fine:coarse, scale=inside?crop.size:1;
+    const ox=inside?crop.x:0,oy=inside?crop.y:0;
+    const a=(u-ox)*256/scale-.5,b=(v-oy)*256/scale-.5;
+    const cx=Math.round(a),cy=Math.round(b),center=grid[cy*256+cx];
+    let value=center;
+    if(Math.abs(center)<70){
+      const p=pixel(u,v),range=9+(rgba[p]+rgba[p+1]+rgba[p+2])*.035;
+      let sum=0,total=0;
+      for(let j=Math.max(0,cy-2);j<=Math.min(255,cy+2);j++)
+        for(let i=Math.max(0,cx-2);i<=Math.min(255,cx+2);i++){
+          const q=pixel(ox+(i+.5)*scale/256,oy+(j+.5)*scale/256);
+          const color=(rgba[p]-rgba[q])**2+(rgba[p+1]-rgba[q+1])**2+(rgba[p+2]-rgba[q+2])**2;
+          const weight=Math.exp(-.65*((a-i)**2+(b-j)**2)-color/(3*range*range));
+          total+=weight;sum+=grid[j*256+i]*weight;
+        }
+      if(total>1e-6)value=sum/total;
+    }
+    out.writeInt8(Math.round(value),y*512+x);
+  }
+  return out;
+}
+
 function selector(dir) {
   let sessions, lastKey, embeddings, running = false;
   return async ({rgba, width:w, height:h, points}) => {
     if (running || ![w,h].every(n => Number.isInteger(n) && n > 0 && n <= 1024) ||
         !(rgba instanceof Uint8Array || rgba instanceof Uint8ClampedArray) || rgba.length !== w*h*4 ||
-        !Array.isArray(points) || !points.length || points.length > 16 ||
-        !points.every(p => [p.x,p.y].every(t => Number.isFinite(t) && t >= 0 && t <= 1)))
+        !Array.isArray(points) || !points.length || points.length > 32 || points[0]?.negative ||
+        !points.every(p => p && (p.negative===undefined || typeof p.negative==='boolean') && [p.x,p.y].every(t => Number.isFinite(t) && t >= 0 && t <= 1)))
       throw Error('Selección inválida');
     running = true;
     try {
@@ -37,41 +93,68 @@ function selector(dir) {
       sessions ??= await Promise.all(models.map(async model =>
         ort.InferenceSession.create(await weights(dir,model), {intraOpNumThreads:4, executionProviders:['cpu']})));
       const [encoder,decoder] = sessions;
-      const key = createHash('sha256').update(rgba).digest('hex') + ':' + w;
-      if (lastKey !== key) {
-        const plane = 1024*1024, rgb = new Float32Array(3*plane);
-        for (let y=0;y<h;y++) for(let x=0;x<w;x++) {
-          const i=(y*w+x)*4, j=y*1024+x;
-          rgb[j]=(rgba[i]/255-.485)/.229;
-          rgb[j+plane]=(rgba[i+1]/255-.456)/.224;
-          rgb[j+2*plane]=(rgba[i+2]/255-.406)/.225;
+      async function predict(rgba,w,h,points,cache) {
+        const key = createHash('sha256').update(rgba).digest('hex') + ':' + w;
+        let features=embeddings;
+        if (!cache || lastKey !== key) {
+          const plane = 1024*1024, rgb = new Float32Array(3*plane);
+          for (let y=0;y<h;y++) for(let x=0;x<w;x++) {
+            const i=(y*w+x)*4, j=y*1024+x;
+            rgb[j]=(rgba[i]/255-.485)/.229;
+            rgb[j+plane]=(rgba[i+1]/255-.456)/.224;
+            rgb[j+2*plane]=(rgba[i+2]/255-.406)/.225;
+          }
+          features = await encoder.run({pixel_values:new ort.Tensor('float32',rgb,[1,3,1024,1024])});
+          if(cache){embeddings=features;lastKey=key;}
         }
-        embeddings = await encoder.run({pixel_values:new ort.Tensor('float32',rgb,[1,3,1024,1024])});
-        lastKey = key;
+        const coords = points.flatMap(p=>[p.x*w,p.y*h]);
+        const labels = points.map(p=>p.negative?0n:1n);
+        coords.push(0,0);
+        labels.push(-1n);
+        const {iou_scores, pred_masks} = await decoder.run({...features,
+          input_points:new ort.Tensor('float32',Float32Array.from(coords),[1,1,labels.length,2]),
+          input_labels:new ort.Tensor('int64',BigInt64Array.from(labels),[1,1,labels.length])
+        });
+        const scores=iou_scores.data;
+        // A candidate that ignores a correction should lose to one respecting it.
+        const rank=Array.from(scores,(score,i)=>{
+          for(const p of points){
+            const x=Math.min(255,Math.floor(p.x*w/4)), y=Math.min(255,Math.floor(p.y*h/4));
+            if((pred_masks.data[i*65536+y*256+x]>0)===!!p.negative)score-=1;
+          }
+          return score;
+        });
+        const best=rank.indexOf(Math.max(...rank));
+        if (best<0 || pred_masks.data.length!==scores.length*65536) throw Error('Salida inválida');
+        // Remove the encoder padding and resample the logits over the full oriented frame.
+        const grid=Buffer.alloc(65536), data=pred_masks.data;
+        for(let y=0;y<256;y++) for(let x=0;x<256;x++){
+          const u=Math.max(0,(x+.5)*w/1024-.5), v=Math.max(0,(y+.5)*h/1024-.5);
+          const k=best*65536+Math.floor(v)*256+Math.floor(u);
+          const dx=u%1, dy=v%1;
+          const row=i=>data[i]*(1-dx)+data[i+(dx?1:0)]*dx;
+          const value=row(k)*(1-dy)+row(k+(dy?256:0))*dy;
+          grid.writeInt8(Math.max(-127,Math.min(127,Math.round(value*8))),y*256+x);
+        }
+        if(!grid.some(byte=>byte>0 && byte<128)) throw Error('Selección vacía');
+        return new Int8Array(grid.buffer,grid.byteOffset,grid.length);
       }
-      const coords = points.flatMap(p=>[p.x*w,p.y*h]);
-      const labels = points.map(()=>1n);
-      coords.push(0,0);
-      labels.push(-1n);
-      const {iou_scores, pred_masks} = await decoder.run({...embeddings,
-        input_points:new ort.Tensor('float32',Float32Array.from(coords),[1,1,labels.length,2]),
-        input_labels:new ort.Tensor('int64',BigInt64Array.from(labels),[1,1,labels.length])
-      });
-      const scores=iou_scores.data;
-      const best=scores.indexOf(Math.max(...scores));
-      if (best<0 || pred_masks.data.length!==scores.length*65536) throw Error('Salida inválida');
-      // Remove the encoder padding and resample the logits over the full oriented frame.
-      const grid=Buffer.alloc(65536), data=pred_masks.data;
-      for(let y=0;y<256;y++) for(let x=0;x<256;x++){
-        const u=Math.max(0,(x+.5)*w/1024-.5), v=Math.max(0,(y+.5)*h/1024-.5);
-        const k=best*65536+Math.floor(v)*256+Math.floor(u);
-        const dx=u%1, dy=v%1;
-        const row=i=>data[i]*(1-dx)+data[i+(dx?1:0)]*dx;
-        const value=row(k)*(1-dy)+row(k+(dy?256:0))*dy;
-        grid.writeInt8(Math.max(-127,Math.min(127,Math.round(value*8))),y*256+x);
+      const coarse=await predict(rgba,w,h,points,true);
+      const crop=detailCrop(coarse,points);
+      let fine;
+      if(crop){
+        const view=new DataView(rgba.buffer,rgba.byteOffset,rgba.byteLength);
+        const pixels=Buffer.alloc(w*h*4);
+        for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+          const src=4*(Math.floor(crop.y*h+y*crop.size)*w+Math.floor(crop.x*w+x*crop.size));
+          pixels.writeUInt32LE(view.getUint32(src,true),4*(y*w+x));
+        }
+        const local=points.map(p=>({...p,x:(p.x-crop.x)/crop.size,y:(p.y-crop.y)/crop.size}));
+        fine=await predict(pixels,w,h,local,false).catch(()=>null);
+        if(fine && !consistent(coarse,fine,crop))fine=null;
       }
-      if(!grid.some(byte=>byte>0 && byte<128)) throw Error('Selección vacía');
-      return {kind:'object',hint:points,raster:grid.toString('base64')};
+      const grid=refine(coarse,rgba,w,h,fine,crop);
+      return {kind:'object',hint:points,detailPass:!!fine,raster:grid.toString('base64')};
     } finally { running=false; }
   };
 }
@@ -80,8 +163,11 @@ function selector(dir) {
 function engineShape(key,value) {
   if(key!=='shape'||value?.kind!=='object') return value;
   const {hint,raster}=value;
-  if(typeof raster!=='string'||raster.length!==87384) return {kind:'object',hint:[]};
+  const side=raster?.length===349528?512:256;
+  if(typeof raster!=='string'||(side===256&&raster.length!==87384)) return {kind:'object',hint:[]};
   const grid=Buffer.from(raster,'base64');
-  return {kind:'object',hint,seg:{side:256,data:deflateRawSync(grid).toString('base64')}};
+  const gain=2**(-Math.min(100,Math.max(-100,Number(value.softness)||0))/50);
+  if(gain!==1)for(let i=0;i<grid.length;i++)grid.writeInt8(Math.max(-127,Math.min(127,Math.round(grid.readInt8(i)*gain))),i);
+  return {kind:'object',hint:Array.isArray(hint)?hint.filter(p=>p&&!p.negative):[],seg:{side,data:deflateRawSync(grid).toString('base64')}};
 }
-module.exports={selector,engineShape};
+module.exports={selector,engineShape,refine,detailCrop,consistent};
