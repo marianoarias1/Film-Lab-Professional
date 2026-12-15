@@ -1538,7 +1538,11 @@ mod tests {
                 .collect(),
         });
         let info = SourceInfo::default();
+        let logits: Vec<f32> = (0..256 * 256)
+            .map(|i| if i % 256 < 128 { 8.0 } else { -8.0 })
+            .collect();
         let shapes = [
+            json!({"kind":"object","hint":[{"x":0.25,"y":0.5}],"seg":lightcraft_develop::SegMask::from_logits(256, &logits)}),
             json!({"kind":"radial","center":{"x":0.3,"y":0.5},"rx":0.3,"ry":0.3,"angle":0,"feather":50,"invert":false}),
             json!({"kind":"linear","start":{"x":0.0,"y":0.0},"end":{"x":1.0,"y":1.0}}),
             json!({"kind":"luminanceRange","lo":0.0,"hi":0.7,"lo_feather":0.1,"hi_feather":0.1}),
