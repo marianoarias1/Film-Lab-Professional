@@ -700,7 +700,7 @@ function activate(id) {
   previewRevision++;
   previewQueue.invalidate();
   originalUrl = null;
-  objectSource=null;sceneRequest=null;sceneResult=null;sceneHover=null;
+  objectSource=null;cancelSceneAnalysis();sceneResult=null;sceneHover=null;
   previewUrl = null;
   previewAspect=null;
   $("preview").hidden = true;
@@ -846,7 +846,7 @@ function selectWorkspaceTab(next) {
   detailInspector.close();
   endMask(true);
   pendingMask=null;toolOperation="new";$("maskType").value="";
-  sceneRequest=null;
+  cancelSceneAnalysis();
   tab = next;
   document.querySelectorAll("[data-tab]").forEach(button => {
     const active = button.dataset.tab === (tab === "masks" && button.closest(".workspace-nav") ? "edit" : tab);
@@ -1135,7 +1135,7 @@ function clearEditor() {
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
-  objectSource=null;sceneRequest=null;sceneResult=null;sceneHover=null;
+  objectSource=null;cancelSceneAnalysis();sceneResult=null;sceneHover=null;
   previewUrl = null;
   originalUrl = null;
   $("preview").hidden = true;
@@ -1478,7 +1478,6 @@ $('addMask').onclick=()=>{
 };
 
 function openMaskPicker(op,maskId=null){
-  sceneRequest=null;
   objectEpoch++;
   endMask(true);pendingMask=null;hoverMask=null;toolOperation=op;
   if(maskId!==null)activeMaskId=maskId;
@@ -1545,10 +1544,20 @@ function maskGroupCard(m){
   return card;
 }
 // Keep one photo's suggestions outside the project and undo stack.
-let sceneRequest=null,sceneEnabled=false,sceneJob=null,sceneResult=null,sceneHover=null;
+let sceneEnabled=false,sceneJob=null,sceneResult=null,sceneHover=null;
 try{sceneEnabled=localStorage.getItem('filmlab.scene')==='on';}catch{}
+function cancelSceneAnalysis(){
+  if(!sceneJob||sceneJob.cancelled)return;
+  sceneJob.cancelled=true;
+  api.cancelScene();
+}
+api?.onSceneProgress?.(({index,total})=>{
+  if(!sceneJob||sceneJob.cancelled)return;
+  sceneJob.status='Refinando contornos · '+index+' de '+total;
+  if(sceneJob.file===current()&&tab==='masks')drawScene();
+});
 function setSceneEnabled(enabled){
-  sceneRequest=null;
+  cancelSceneAnalysis();
   sceneEnabled=enabled;
   try{localStorage.setItem('filmlab.scene',enabled?'on':'off');}catch{}
   sceneResult=null;sceneHover=null;
@@ -1556,7 +1565,7 @@ function setSceneEnabled(enabled){
 }
 async function analyzePhoto(file){
   sceneJob={file};
-  const relevant=()=>sceneEnabled&&file===current()&&tab==='masks';
+  const relevant=()=>!sceneJob.cancelled&&sceneEnabled&&file===current()&&tab==='masks';
   try{
     const img=await originalForObject(file);
     if(!relevant())return;
@@ -1567,8 +1576,8 @@ async function analyzePhoto(file){
     const ctx=canvas.getContext('2d');
     ctx.drawImage(img,0,0,width,height);
     const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
-    const items=await api.detectScene({rgba,width,height});
-    if(relevant())sceneResult={file,items,image:{rgba,width,height}};
+    const result=await api.detectScene({rgba,width,height});
+    if(relevant()&&result)sceneResult={file,items:result.items,failed:result.failed};
   }catch(error){
     if(relevant())sceneResult={file,error:error.message==='panorama'?'La foto es demasiado panorámica. Usá Objeto.':'No se pudo analizar. Verificá la conexión para la primera descarga o usá Objeto.'};
   }finally{
@@ -1576,33 +1585,16 @@ async function analyzePhoto(file){
     drawScene();
   }
 }
-async function chooseSuggestion(item,label,invert){
-  const scene=sceneResult,file=current();
-  if(!scene||scene.file!==file||sceneRequest||busy||maskDrag||selectingObject||pendingMask)return;
+function chooseSuggestion(item,label,invert){
+  const file=current();
+  if(!sceneResult?.items?.includes(item)||sceneResult.file!==file||tab!=='masks'||busy||maskDrag||selectingObject||pendingMask)return;
   if((file.settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
-  const job=sceneRequest={label};
-  const snapshot=JSON.stringify(file.settings);
   maskPicker=null;hoverMask=null;
-  drawMasks();
-  let failed=false;
-  try{
-    if(!item.checked){
-      const raster=await api.refineScene({...scene.image,raster:item.shape.raster});
-      if(sceneRequest!==job)return;
-      if(raster)item.shape={...item.shape,raster};
-      item.checked=true;
-    }
-  }catch{failed=true;}
-  if(sceneRequest!==job)return;
-  sceneRequest=null;
-  if(scene!==sceneResult||current()!==file||tab!=='masks'||busy||pendingMask||maskDrag||
-      JSON.stringify(file.settings)!==snapshot){drawMasks();return;}
   toolOperation='new';$('maskOutline').checked=true;
   maskEdit(list=>{
     const m=makeMask(structuredClone(item.shape));
     m.name=label;m.invert=invert;list.push(m);activeMaskId=m.id;activeComponent=0;
   });
-  if(failed)toast('Se usó la detección inicial. No se pudo ejecutar SlimSAM.');
 }
 
 function drawScene(){
@@ -1620,17 +1612,12 @@ function drawScene(){
     b.onclick=fn;parent.append(b);return b;
   };
   if(!sceneEnabled){
-    note('Análisis local de 87 MB. Al elegir una zona se descarga SlimSAM (14 MB) si todavía no está instalado.');
+    note('Detección y refinamiento en tu equipo. Descarga inicial de hasta 101 MB.');
     action(panel,'Activar detección',()=>setSceneEnabled(true));return;
-  }
-  if(sceneRequest){
-    note('Refinando contorno · '+sceneRequest.label+'…');
-    action(header,'Cancelar',()=>{sceneRequest=null;drawMasks();}).className='plain';
-    return;
   }
   action(header,'Desactivar',()=>setSceneEnabled(false)).className='plain';
   if(sceneResult?.file!==file){
-    note(sceneJob&&sceneJob.file!==file?'Esperando el análisis anterior…':'Analizando foto en tu equipo…');
+    note(sceneJob?.cancelled?'Finalizando el análisis anterior…':sceneJob?.status||'Analizando foto en tu equipo…');
     if(!sceneJob&&!busy)void analyzePhoto(file);
     return;
   }
@@ -1638,13 +1625,14 @@ function drawScene(){
     note(sceneResult.error);
     action(panel,'Reintentar',()=>{sceneResult=null;drawScene();});return;
   }
+  if(sceneResult.failed)note('SlimSAM no pudo terminar. Las zonas pendientes conservan su detección inicial.');
   const {items}=sceneResult;
   if(!items.length){note('Sin detecciones claras. Probá con Objeto o Encuadrar.');return;}
   const grid=makeEl('div',{className:'scene-options'});panel.append(grid);
   function option(item,label,invert=false,key=false){
     const suggestion={visible:true,invert,components:[{shape:item.shape,op:'add',invert:false}]};
     const b=action(grid,label,()=>chooseSuggestion(item,label,invert));
-    b.title='Refinar al seleccionar · SlimSAM (14 MB la primera vez)';
+    b.title='Crear máscara · '+label;
     if(key)b.classList.add('scene-key');
     const show=()=>{if(file===current()&&!maskDrag){sceneHover=suggestion;drawMaskOutline();}};
     const hide=()=>{if(sceneHover===suggestion){sceneHover=null;drawMaskOutline();}};
@@ -1668,7 +1656,7 @@ function drawMasks(){
   $('addMask').textContent=toolOperation==='new'?'+ Crear máscara':'Aplicar rango a la máscara';
   if(activeMaskId!==-1&&!masks.some(m=>m.id===activeMaskId))activeMaskId=masks[0]?.id??null;
   hoverMask=null;
-  $('newMaskGroup').disabled=!f||busy||!!sceneRequest;
+  $('newMaskGroup').disabled=!f||busy;
   $('newMaskTools').replaceChildren();
   if(maskPicker?.op==='new')$('newMaskTools').append(maskToolPicker('new'));
   $('maskList').replaceChildren(...masks.map(m=>maskGroupCard(m)));

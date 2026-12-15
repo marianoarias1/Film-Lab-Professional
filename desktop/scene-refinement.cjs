@@ -76,3 +76,38 @@ async function refineSuggestion(select,{rgba,width,height,raster}){
   return mergeContour(grid,decode(candidate.raster),d);
 }
 module.exports={refineSuggestion};
+
+// One image per batch. The selector reuses the image embedding between
+// prompts. Serialize manual requests with individual passes, not the batch.
+function scenePipeline(detect,select,refine=refineSuggestion){
+  let active=null,tail=Promise.resolve();
+  function selectOne(payload){
+    const task=tail.then(()=>select(payload));
+    tail=task.catch(()=>{});
+    return task;
+  }
+  async function analyze(image,progress=()=>{}){
+    if(active)throw Error('Análisis en curso');
+    const job=active={cancelled:false};
+    try{
+      const items=await detect(image);
+      let failed=false;
+      for(let i=0;i<items.length;i++){
+        if(job.cancelled)return null;
+        progress(i+1,items.length);
+        const item=items[i];
+        try{
+          const raster=await refine(selectOne,{...image,raster:item.shape.raster});
+          if(raster)item.shape={...item.shape,raster};
+        }catch(error){
+          if(error.message?.includes('Selección vacía'))continue;
+          // Avoid retrying a failed model download for every detection.
+          failed=true;break;
+        }
+      }
+      return job.cancelled?null:{items,failed};
+    }finally{active=null;}
+  }
+  return {analyze,selectOne,cancel(){if(active)active.cancelled=true;}};
+}
+module.exports.scenePipeline=scenePipeline;

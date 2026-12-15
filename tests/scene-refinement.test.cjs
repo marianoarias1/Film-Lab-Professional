@@ -32,3 +32,34 @@ test('empty or invalid suggestions do not invoke inference',async()=>{
   assert.equal(await refineSuggestion(reject,{raster:square(0,0)}),null);
   await assert.rejects(refineSuggestion(reject,{raster:'bad'}),/inválida/);
 });
+
+const {scenePipeline}=require('../desktop/scene-refinement.cjs');
+const detections=async()=>['a','b','c'].map(raster=>({shape:{raster}}));
+test('finish every suggestion before publishing results and preserve rejected masks',async()=>{
+  const progress=[],calls=[];
+  const pipeline=scenePipeline(detections,null,async(_,payload)=>{
+    calls.push(payload.raster);
+    return payload.raster==='b'?null:payload.raster+'!';
+  });
+  const {items,failed}=await pipeline.analyze({},(i,n)=>progress.push([i,n]));
+  assert.deepEqual(calls,['a','b','c']);
+  assert.deepEqual(progress,[[1,3],[2,3],[3,3]]);
+  assert.deepEqual(items.map(x=>x.shape.raster),['a!','b','c!']);
+  assert.equal(failed,false);
+});
+test('cancel during inference discards the batch and skips pending subjects',async()=>{
+  let calls=0;
+  const pipeline=scenePipeline(detections,null,async()=>{
+    calls++;pipeline.cancel();return 'discard';
+  });
+  assert.equal(await pipeline.analyze({}),null);
+  assert.equal(calls,1);
+});
+test('offline model failure retains proposals without repeated download attempts',async()=>{
+  let calls=0;
+  const pipeline=scenePipeline(detections,null,async()=>{calls++;throw Error('offline');});
+  const result=await pipeline.analyze({});
+  assert.equal(result.failed,true);
+  assert.deepEqual(result.items,await detections());
+  assert.equal(calls,1);
+});
