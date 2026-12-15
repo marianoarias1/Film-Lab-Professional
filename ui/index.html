@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="workspace-dark.css" />
     <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="scene.css" />
   </head>
   <body>
     <header class="app-header">
@@ -309,6 +310,7 @@
         </div>
         <div id="labPanel" hidden>
           <section id="maskPanel" class="mask-panel">
+            <section id="sceneMasks" hidden aria-label="Selección automática"></section>
             <button id="newMaskGroup" class="outline new-mask-group">+ Nueva máscara</button><div id="newMaskTools"></div>
             <select hidden tabindex="-1" id="maskType" aria-label="Tipo de máscara">
               <option value="" selected>Elegí una herramienta…</option><option value="object">Objeto</option><option value="frame">Encuadrar objeto</option><option value="brush">Pincel · pintar / borrar</option><option value="radial">Radial · óvalo</option><option value="linear">Degradado lineal</option><option value="shadows">Rango · sombras</option><option value="midtones">Rango · tonos medios</option><option value="lights">Rango · luces</option>

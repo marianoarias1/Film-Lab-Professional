@@ -225,6 +225,8 @@ app.whenReady().then(async () => {
     if(url.protocol!=="https:")throw new Error("La fuente debe utilizar HTTPS.");
     await shell.openExternal(url.href);return true;
   });
+  const detectScene = require("./scene.cjs").detector(path.join(app.getPath("userData"), "models"));
+  ipcMain.handle("detect-scene", (_, payload) => detectScene(payload));
   const selectObject = require("./object-mask.cjs").selector(path.join(app.getPath("userData"), "models"));
   ipcMain.handle("select-object", (_, payload) => selectObject(payload));
   ipcMain.handle("boot", () => ({

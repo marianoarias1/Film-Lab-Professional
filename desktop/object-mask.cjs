@@ -9,12 +9,15 @@ const models = [
   ['prompt_encoder_mask_decoder', 'cb90b279f549d2cab7fd6e20c38522438c65d84bdcca3d2a764cff7d857fdce2']
 ];
 async function weights(dir, [name, hash]) {
+  return modelBytes(dir,hash,'https://huggingface.co/Xenova/slimsam-77-uniform/resolve/' +
+    revision + '/onnx/' + name + '_quantized.onnx');
+}
+async function modelBytes(dir,hash,url) {
   const file = path.join(dir, hash + '.onnx');
   const valid = bytes => createHash('sha256').update(bytes).digest('hex') === hash;
   const cached = await fs.readFile(file).catch(() => null);
   if (cached && valid(cached)) return cached;
-  const response = await fetch('https://huggingface.co/Xenova/slimsam-77-uniform/resolve/' +
-    revision + '/onnx/' + name + '_quantized.onnx', {signal: AbortSignal.timeout(120000)});
+  const response = await fetch(url, {signal: AbortSignal.timeout(120000)});
   if (!response.ok) throw Error('Modelo no disponible');
   const bytes = Buffer.from(await response.arrayBuffer());
   if (!valid(bytes)) throw Error('Modelo incompleto');
@@ -240,4 +243,4 @@ function engineShape(key,value) {
   if(gain!==1)for(let i=0;i<grid.length;i++)grid.writeInt8(Math.max(-127,Math.min(127,Math.round(grid.readInt8(i)*gain))),i);
   return {kind:'object',hint:Array.isArray(hint)?hint.filter(p=>p&&!p.negative):[],seg:{side,data:deflateRawSync(grid).toString('base64')}};
 }
-module.exports={selector,engineShape,isolate,correct,refine,detailCrop,consistent};
+module.exports={modelBytes,selector,engineShape,isolate,correct,refine,detailCrop,consistent};

@@ -700,7 +700,7 @@ function activate(id) {
   previewRevision++;
   previewQueue.invalidate();
   originalUrl = null;
-  objectSource=null;
+  objectSource=null;sceneResult=null;sceneHover=null;
   previewUrl = null;
   previewAspect=null;
   $("preview").hidden = true;
@@ -1134,7 +1134,7 @@ function clearEditor() {
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
-  objectSource=null;
+  objectSource=null;sceneResult=null;sceneHover=null;
   previewUrl = null;
   originalUrl = null;
   $("preview").hidden = true;
@@ -1542,7 +1542,94 @@ function maskGroupCard(m){
   }
   return card;
 }
+// Keep one photo's suggestions outside the project and undo stack.
+let sceneEnabled=false,sceneJob=null,sceneResult=null,sceneHover=null;
+try{sceneEnabled=localStorage.getItem('filmlab.scene')==='on';}catch{}
+function setSceneEnabled(enabled){
+  sceneEnabled=enabled;
+  try{localStorage.setItem('filmlab.scene',enabled?'on':'off');}catch{}
+  sceneResult=null;sceneHover=null;
+  drawMasks();
+}
+async function analyzePhoto(file){
+  sceneJob={file};
+  const relevant=()=>sceneEnabled&&file===current()&&tab==='masks';
+  try{
+    const img=await originalForObject(file);
+    if(!relevant())return;
+    const canvas=document.createElement('canvas'),scale=1024/Math.max(img.naturalWidth,img.naturalHeight);
+    const width=canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+    const height=canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    if(Math.min(width,height)<32)throw Error('panorama');
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(img,0,0,width,height);
+    const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
+    const items=await api.detectScene({rgba,width,height});
+    if(relevant())sceneResult={file,items};
+  }catch(error){
+    if(relevant())sceneResult={file,error:error.message==='panorama'?'La foto es demasiado panorámica. Usá Objeto.':'No se pudo analizar. Verificá la conexión para la primera descarga o usá Objeto.'};
+  }finally{
+    sceneJob=null;
+    drawScene();
+  }
+}
+function drawScene(){
+  const panel=$('sceneMasks'),file=current();
+  sceneHover=null;
+  panel.hidden=tab!=='masks'||file?.kind!=='photo'||file.missing||!!pendingMask;
+  panel.replaceChildren();
+  if(panel.hidden)return;
+  const header=makeEl('div',{className:'scene-title'});
+  header.append(makeEl('strong',{},'Selección automática'));
+  panel.append(header);
+  const note=text=>panel.append(makeEl('p',{className:'help',role:'status'},text));
+  const action=(parent,label,fn)=>{
+    const b=makeEl('button',{className:'outline',type:'button',disabled:busy},label);
+    b.onclick=fn;parent.append(b);return b;
+  };
+  if(!sceneEnabled){
+    note('Detectá sujetos, cielo y más en tu equipo. Descarga inicial de 87 MB.');
+    action(panel,'Activar detección',()=>setSceneEnabled(true));return;
+  }
+  action(header,'Desactivar',()=>setSceneEnabled(false)).className='plain';
+  if(sceneResult?.file!==file){
+    note(sceneJob&&sceneJob.file!==file?'Esperando el análisis anterior…':'Analizando foto en tu equipo…');
+    if(!sceneJob&&!busy)void analyzePhoto(file);
+    return;
+  }
+  if(sceneResult.error){
+    note(sceneResult.error);
+    action(panel,'Reintentar',()=>{sceneResult=null;drawScene();});return;
+  }
+  const {items}=sceneResult;
+  if(!items.length){note('Sin detecciones claras. Probá con Objeto o Encuadrar.');return;}
+  const grid=makeEl('div',{className:'scene-options'});panel.append(grid);
+  function option(item,label,invert=false,key=false){
+    const suggestion={visible:true,invert,components:[{shape:item.shape,op:'add',invert:false}]};
+    const b=action(grid,label,()=>{
+      if(busy||file!==current()||maskDrag||selectingObject)return;
+      if((file.settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
+      maskPicker=null;hoverMask=null;toolOperation='new';$('maskOutline').checked=true;
+      maskEdit(list=>{
+        const m=makeMask(structuredClone(item.shape));
+        m.name=label;m.invert=invert;list.push(m);activeMaskId=m.id;activeComponent=0;
+      });
+    });
+    if(key)b.classList.add('scene-key');
+    const show=()=>{if(file===current()&&!maskDrag){sceneHover=suggestion;drawMaskOutline();}};
+    const hide=()=>{if(sceneHover===suggestion){sceneHover=null;drawMaskOutline();}};
+    b.onpointerenter=b.onfocus=show;b.onpointerleave=b.onblur=hide;
+  }
+  const subject=items.find(item=>item.primary);
+  if(subject){
+    option(subject,'Sujeto principal',false,true);
+    option(subject,'Fondo',true,true);
+  }
+  for(const item of items)option(item,item.name);
+}
+
 function drawMasks(){
+  drawScene();
   if(tab==='masks' && (pendingMask || (typeof activeMaskId==='number'&&activeMaskId>=0))) $('motionPanel').open=false;
   requestAnimationFrame(drawMaskOutline);
   const f=current(),masks=f?.settings.masks||[];
@@ -1655,12 +1742,16 @@ function maskBox(){const b=$('preview').getBoundingClientRect(),w=$('imageWrap')
 function queueMaskPaint(){if(!maskPaintFrame)maskPaintFrame=requestAnimationFrame(()=>{maskPaintFrame=0;drawMaskOutline();});}
 function drawMaskOutline(){
   effects.refresh();
-  const svg=$('maskOverlay'),canvas=$('maskTint'),selected=chosenMask(),hovered=hoverMask&&current()?.settings.masks?.find(m=>m.id===hoverMask.maskId),m=hovered||selected,img=$('preview');
+  const svg=$('maskOverlay'),canvas=$('maskTint'),selected=chosenMask(),hovered=hoverMask&&current()?.settings.masks?.find(m=>m.id===hoverMask.maskId),m=sceneHover||hovered||selected,img=$('preview');
   const hidden=effects.active()||tab!=='masks'||(!m&&!pendingMask)||img.hidden||before||!$('playback').hidden;
   svg.toggleAttribute('hidden',hidden);canvas.hidden=hidden;svg.replaceChildren();if(hidden)return;
   const b=maskBox();if(b.width<=0||b.height<=0)return;
   for(const el of [svg,canvas])Object.assign(el.style,{left:b.x+'px',top:b.y+'px',width:b.width+'px',height:b.height+'px'});
   svg.setAttribute('viewBox',`0 0 ${b.width} ${b.height}`);
+  if(sceneHover){
+    svg.style.pointerEvents='none';canvas.hidden=false;
+    paintMaskTint(canvas,sceneHover,b);return;
+  }
   const component=hovered?m.components[hoverMask.index??0]:chosenComponent();
   const shape=component?.shape,show=$('maskOutline').checked||!!hovered;
   svg.style.pointerEvents=pendingMask||shape?.kind==='brush'?'auto':'none';
@@ -1783,7 +1874,8 @@ async function finishObject(d,f){
     const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
     const box=previous?.box??(mode==='frame'?objectBox:undefined);
     const count=Math.min(6,d.samples.length);
-    const points=previous?[...previous.hint,{...d.samples[0],negative:mode==='exclude'}]:Array.from({length:count},(_,i)=>d.samples[Math.round(i*(d.samples.length-1)/Math.max(1,count-1))]);
+    const inverted=component&&Boolean(chosenMask()?.invert)!==Boolean(component.invert);
+    const points=previous?[...previous.hint,{...d.samples[0],negative:(mode==='exclude')!==!!inverted}]:Array.from({length:count},(_,i)=>d.samples[Math.round(i*(d.samples.length-1)/Math.max(1,count-1))]);
     if(box&&points.some(p=>p.x<box[0]||p.x>box[2]||p.y<box[1]||p.y>box[3])){
       toast('Marcá un punto dentro del recuadro.');return;
     }

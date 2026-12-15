@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld(
   "filmLab",
   Object.freeze({
+    detectScene: payload => ipcRenderer.invoke("detect-scene", payload),
     selectObject: payload => ipcRenderer.invoke("select-object", payload),
     recordPreviewMetrics: payload => ipcRenderer.invoke("preview-metrics", payload),
     savePreviewDiagnostics: () => ipcRenderer.invoke("save-preview-diagnostics"),
