@@ -218,6 +218,18 @@ impl Settings {
                             return Err("Rango de luminancia inválido".into());
                         }
                     }
+                    lightcraft_develop::MaskShape::Object {
+                        hint, exclude, seg: Some(seg), detail, edge,
+                    } => {
+                        if hint.is_empty() || hint.len() > 16
+                            || hint.iter().any(|p| !unit(p.x) || !unit(p.y))
+                            || !exclude.is_empty() || !detail.is_empty() || *edge != 0.0
+                            || seg.side != 256 || seg.rect.is_some()
+                            || seg.data.len() > 90000 || seg.logits().is_none()
+                        {
+                            return Err("Selección de objeto inválida".into());
+                        }
+                    }
                     lightcraft_develop::MaskShape::Brush { strokes } => {
                         if strokes.len() > 128
                             || strokes.iter().map(|s| s.points.len()).sum::<usize>() > 10000

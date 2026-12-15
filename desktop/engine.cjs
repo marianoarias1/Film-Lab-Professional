@@ -91,7 +91,7 @@ class Engine extends EventEmitter {
       );
       this.pending.set(id, { resolve, reject, timer, op });
       child.stdin.write(
-        JSON.stringify({ ...data, id, op }) + "\n",
+        JSON.stringify({ ...data, id, op }, require("./object-mask.cjs").engineShape) + "\n",
         (e) => {
           if (e) {
             clearTimeout(timer);

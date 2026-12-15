@@ -2,7 +2,7 @@
   "name": "filmlab-professional",
   "version": "0.15.1",
   "private": true,
-  "description": "Film Lab Professional \u00b7 prototipo de escritorio local",
+  "description": "Film Lab Professional · prototipo de escritorio local",
   "author": "Film Lab",
   "main": "desktop/main.cjs",
   "scripts": {
@@ -28,6 +28,7 @@
     "electron-builder": "26.15.3"
   },
   "build": {
+    "asarUnpack": ["node_modules/onnxruntime-node/bin/**/*"],
     "afterPack": "./scripts/package-google-photos.cjs",
     "appId": "app.filmlab.professional",
     "productName": "Film Lab Professional",
@@ -62,5 +63,8 @@
       ],
       "signAndEditExecutable": false
     }
+  },
+  "dependencies": {
+    "onnxruntime-node": "1.20.1"
   }
 }
