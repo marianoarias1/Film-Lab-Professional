@@ -218,6 +218,18 @@ impl Settings {
                             return Err("Rango de luminancia inválido".into());
                         }
                     }
+                    lightcraft_develop::MaskShape::Object {
+                        hint, exclude, seg: Some(seg), detail, edge,
+                    } => {
+                        if hint.is_empty() || hint.len() > 32
+                            || hint.iter().any(|p| !unit(p.x) || !unit(p.y))
+                            || !exclude.is_empty() || !detail.is_empty() || *edge != 0.0
+                            || !matches!(seg.side, 256 | 512) || seg.rect.is_some()
+                            || seg.data.len() > 350000 || seg.logits().is_none()
+                        {
+                            return Err("Selección de objeto inválida".into());
+                        }
+                    }
                     lightcraft_develop::MaskShape::Brush { strokes } => {
                         if strokes.len() > 128
                             || strokes.iter().map(|s| s.points.len()).sum::<usize>() > 10000
@@ -1526,7 +1538,11 @@ mod tests {
                 .collect(),
         });
         let info = SourceInfo::default();
+        let logits: Vec<f32> = (0..512 * 512)
+            .map(|i| if i % 512 < 256 { 8.0 } else { -8.0 })
+            .collect();
         let shapes = [
+            json!({"kind":"object","hint":[{"x":0.25,"y":0.5}],"seg":lightcraft_develop::SegMask::from_logits(512, &logits)}),
             json!({"kind":"radial","center":{"x":0.3,"y":0.5},"rx":0.3,"ry":0.3,"angle":0,"feather":50,"invert":false}),
             json!({"kind":"linear","start":{"x":0.0,"y":0.0},"end":{"x":1.0,"y":1.0}}),
             json!({"kind":"luminanceRange","lo":0.0,"hi":0.7,"lo_feather":0.1,"hi_feather":0.1}),

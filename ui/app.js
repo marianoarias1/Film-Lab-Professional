@@ -700,6 +700,7 @@ function activate(id) {
   previewRevision++;
   previewQueue.invalidate();
   originalUrl = null;
+  objectSource=null;
   previewUrl = null;
   previewAspect=null;
   $("preview").hidden = true;
@@ -1133,6 +1134,7 @@ function clearEditor() {
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
+  objectSource=null;
   previewUrl = null;
   originalUrl = null;
   $("preview").hidden = true;
@@ -1418,7 +1420,9 @@ async function startGoogleImport() {
       return;
     }
     $("googleStatus").textContent=`${result.files.length} archivo(s) importados en disco.`+(result.canceled?" Importación cancelada; se conservaron las descargas completas.":"")+(result.failures.length?" No se pudieron importar: "+result.failures.join("; "):"");
-  }catch(e){$("googleStatus").textContent=e.message;}
+  }catch(e){
+    $("googleStatus").textContent=e.message.replace(/^Error invoking remote method 'google-import': (?:Error: )?/,'');
+  }
   finally {
     googleRunning = false;
     $("googleStart").hidden = !$("googleDialog").open;
@@ -1439,11 +1443,11 @@ let overlayCache={key:null};
 const brushRasterCache={};
 function makeMask(shape) {
   const masks=current().settings.masks??=[],id=Math.max(0,...masks.map(m=>m.id))+1;
-  const names={brush:'Pincel',radial:'Radial',linear:'Degradado lineal',luminanceRange:'Luminancia'};
+  const names={object:'Objeto',brush:'Pincel',radial:'Radial',linear:'Degradado lineal',luminanceRange:'Luminancia'};
   return {id,name:`Máscara ${id}`,visible:true,invert:false,
     components:[{op:'add',invert:false,shape}],adjust:{exposure:0,temp:0,tint:0,contrast:0,highlights:0,shadows:0,whites:0,blacks:0,saturation:0,texture:0,clarity:0,dehaze:0,sharpness:0,noise:0,amount:100}};
 }
-function cancelMaskTool(){maskPicker=null;hoverMask=null;pendingMask=null;toolOperation='new';$('maskType').value='';drawMasks();}
+function cancelMaskTool(){objectEpoch++;endMask(true);maskPicker=null;hoverMask=null;pendingMask=null;toolOperation='new';$('maskType').value='';drawMasks();}
 function startMaskTool(operation='new'){
   if(!current()||busy)return;
   endMask(true);
@@ -1452,7 +1456,8 @@ function startMaskTool(operation='new'){
   if(!target&&(current().settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
   toolOperation=target?operation:'new';
   const type=$('maskType').value;
-  if(['radial','linear','brush'].includes(type)){
+  objectBox=null;
+  if(['radial','linear','brush','object','frame'].includes(type)){
     if(type==='brush')brushErase=false;
     pendingMask=type;if(toolOperation==='new')activeMaskId=-1;
     $('maskOutline').checked=true;drawMasks();return;
@@ -1472,6 +1477,7 @@ $('addMask').onclick=()=>{
 };
 
 function openMaskPicker(op,maskId=null){
+  objectEpoch++;
   endMask(true);pendingMask=null;hoverMask=null;toolOperation=op;
   if(maskId!==null)activeMaskId=maskId;
   maskPicker=maskPicker?.op===op&&maskPicker?.maskId===maskId?null:{op,maskId};
@@ -1480,7 +1486,8 @@ function openMaskPicker(op,maskId=null){
 $('newMaskGroup').onclick=()=>openMaskPicker('new');
 function maskToolPicker(op){
   const grid=makeEl('div',{className:'mask-tool-picker'});
-  for(const [type,icon,label]of [['radial','◯','Radial'],['linear','▱','Lineal'],['brush','✎','Pincel'],['shadows','◕','Sombras'],['midtones','◐','Medios tonos'],['lights','◔','Luces']]){
+  for(const [type,icon,label]of [['object','◎','Objeto'],['frame','▣','Encuadrar'],['radial','◯','Radial'],['linear','▱','Lineal'],['brush','✎','Pincel'],['shadows','◕','Sombras'],['midtones','◐','Medios tonos'],['lights','◔','Luces']]){
+    if(['object','frame'].includes(type) && current()?.kind!=='photo')continue;
     const b=makeEl('button',{className:'mask-tool-option',disabled:busy});b.setAttribute('aria-label',label);b.append(makeEl('span',{className:'mask-tool-icon'},icon),makeEl('span',{},label));
     b.onclick=()=>{maskPicker=null;$('maskType').value=type;startMaskTool(op);if(['shadows','midtones','lights'].includes(type))$('addMask').onclick();};grid.append(b);
   }
@@ -1516,7 +1523,7 @@ function maskGroupCard(m){
     const children=makeEl('div',{className:'mask-group-zones'});
     m.components.forEach((c,i)=>{
       const row=makeEl('div',{className:'mask-child'+(active&&activeComponent===i?' active':'')});row.dataset.component=i;
-      const names={radial:'Radial',linear:'Degradado lineal',brush:'Pincel',luminanceRange:'Luminosidad'};
+      const names={object:'Objeto',radial:'Radial',linear:'Degradado lineal',brush:'Pincel',luminanceRange:'Luminosidad'};
       const button=makeEl('button',{className:'mask-child-select',disabled:busy});button.append(maskThumbnail(m,i),makeEl('span',{},names[c.shape.kind]+' '+(i+1)));
       const operation=makeEl('span',{className:'mask-operation'},({add:'+',subtract:'-',intersect:'∩'}[c.op||'add']));operation.title={add:'Añadir',subtract:'Restar',intersect:'Intersectar'}[c.op||'add'];if(c.op==='intersect')operation.innerHTML='<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M4 15V8a5 5 0 0 1 10 0v7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';button.append(operation);
       button.setAttribute('aria-pressed',String(active&&activeComponent===i));button.onclick=()=>{endMask(true);maskPicker=null;pendingMask=null;toolOperation='new';activeMaskId=m.id;activeComponent=i;drawMasks();};
@@ -1552,7 +1559,7 @@ function drawMasks(){
   const scope = $("maskScope");
   const mask = chosenMask();
   const scopedShape = chosenComponent()?.shape;
-  const shapeNames = { radial: "Radial", linear: "Lineal", brush: "Pincel", luminanceRange: "Luminosidad" };
+  const shapeNames = { object:'Objeto', radial: "Radial", linear: "Lineal", brush: "Pincel", luminanceRange: "Luminosidad" };
   scope.hidden = tab !== "masks" || !mask || Boolean(pendingMask);
   scope.textContent = mask ? [mask.name, shapeNames[scopedShape?.kind]].filter(Boolean).join(" · ") : "";
   $("workspace").classList.toggle("mask-active", !scope.hidden);
@@ -1560,7 +1567,15 @@ function drawMasks(){
   $("viewerMaskScope").textContent = scope.textContent;
   if(pendingMask){
     const help=makeEl('div',{className:'mask-tool-hint'});
-    help.append(makeEl('p',{},(toolOperation==='new'?'Nueva máscara. ':({add:'Añadir zona. ',subtract:'Restar zona. ',intersect:'Intersectar zona. '}[toolOperation]))+(pendingMask==='brush'?'Pintá sobre la fotografía.':'Hacé clic y arrastrá sobre la fotografía.')),makeEl('button',{className:'plain'},'Cancelar'));
+    if(pendingMask==='frame'){
+      help.append(makeEl('p',{},selectingObject?'Seleccionando objeto…':objectBox?'Hacé clic o trazá una línea dentro del sujeto. La selección se limita al recuadro.':'Arrastrá un recuadro alrededor del sujeto. Después marcalo por dentro. La primera vez se descargan 14 MB.'),makeEl('button',{className:'plain'},'Cancelar'));
+      help.lastChild.onclick=cancelMaskTool;box.append(help);return;
+    }
+    if(isCorrection()){
+      help.append(makeEl('p',{},selectingObject?'Refinando contorno…':pendingMask==='exclude'?'Hacé clic en la zona que sobra.':'Hacé clic en la parte que falta.'),makeEl('button',{className:'plain'},'Cancelar'));
+      help.lastChild.onclick=cancelMaskTool;box.append(help);return;
+    }
+    help.append(makeEl('p',{},(toolOperation==='new'?'Nueva máscara. ':({add:'Añadir zona. ',subtract:'Restar zona. ',intersect:'Intersectar zona. '}[toolOperation]))+(pendingMask==='object'?(selectingObject?'Seleccionando objeto…':'Hacé clic o trazá una línea dentro del objeto. La primera vez se descarga el modelo (14 MB). La foto queda en tu equipo.'):pendingMask==='brush'?'Pintá sobre la fotografía.':'Hacé clic y arrastrá sobre la fotografía.')),makeEl('button',{className:'plain'},'Cancelar'));
     help.lastChild.onclick=cancelMaskTool;box.append(help);
     if(pendingMask==='brush')brushControls(box);
     return;
@@ -1588,6 +1603,19 @@ function drawMasks(){
   if(m.components.some(c=>c.shape.kind==='luminanceRange'))box.append(makeEl('p',{className:'help'},'La luminosidad se calcula al revelar. Las guías muestran la zona activa; la superposición verde no se muestra en esta combinación.'));
   const shape=chosenComponent().shape;
   if(shape.kind==='radial')control(box,shape,'feather','Desvanecer',0,100);
+  else if(shape.kind==='object'){
+    const actions=makeEl('div',{className:'mask-tool-picker'});
+    for(const [mode,label] of [['include','＋ Incluir'],['exclude','− Excluir']]){
+      const button=makeEl('button',{className:'mask-tool-option',disabled:busy||selectingObject},label);
+      button.onclick=()=>{
+        maskPicker=null;hoverMask=null;pendingMask=mode;toolOperation='new';
+        $('maskOutline').checked=true;drawMasks();
+      };
+      actions.append(button);
+    }
+    box.append(actions,makeEl('p',{className:'help'},'Corregí con un clic dentro de la zona que querés incluir o excluir. Para retoques finos, usá el pincel.'));
+    control(box,shape,'softness','Borde · duro / suave',-100,100);
+  }
   else if(shape.kind==='brush')brushControls(box);
   else if(shape.kind==='luminanceRange'){
     box.append(makeEl('p',{className:'help'},'Selección por luminosidad. La superposición verde se muestra en las máscaras dibujadas.'));
@@ -1637,7 +1665,7 @@ function drawMaskOutline(){
   const shape=component?.shape,show=$('maskOutline').checked||!!hovered;
   svg.style.pointerEvents=pendingMask||shape?.kind==='brush'?'auto':'none';
   svg.style.cursor=pendingMask==='brush'||(!pendingMask&&shape?.kind==='brush')?'none':pendingMask?'crosshair':'default';
-  canvas.hidden=!show||!shape||!m.visible||(hovered&&hoverMask.index!==null?!['radial','linear','brush'].includes(shape.kind):m.components.some(c=>!['radial','linear','brush'].includes(c.shape.kind)));
+  canvas.hidden=!show||!shape||!m.visible||(hovered&&hoverMask.index!==null?!['radial','linear','brush','object'].includes(shape.kind):m.components.some(c=>!['radial','linear','brush','object'].includes(c.shape.kind)));
   if(!canvas.hidden)paintMaskTint(canvas,maskPreview(m,hovered?hoverMask.index:null),b);
   const element=(name,attrs,action)=>{
     const el=document.createElementNS('http://www.w3.org/2000/svg',name);for(const[k,v]of Object.entries(attrs))el.setAttribute(k,v);
@@ -1650,6 +1678,23 @@ function drawMaskOutline(){
     element('line',{x1:a.x,y1:a.y,x2:z.x,y2:z.y,stroke:'#f5fff8','stroke-width':1,'stroke-dasharray':dashed?'5 4':'none','pointer-events':'none'});
     element('line',{x1:a.x,y1:a.y,x2:z.x,y2:z.y,stroke:'transparent','stroke-width':16},action);
   };
+  const bounds=pendingMask==='frame'?(maskDrag?.drawingBox?boundsOf(maskDrag.samples):objectBox):isCorrection()?shape?.box:null;
+  if(bounds){
+    const [x,y,r,z]=bounds;
+    element('rect',{x:x*b.width,y:y*b.height,width:(r-x)*b.width,height:(z-y)*b.height,fill:'none',stroke:'#e0fcd1','stroke-width':2,'stroke-dasharray':'6 3','pointer-events':'none'});
+    if(maskDrag?.drawingBox)return;
+  }
+  if(isCorrection()&&shape?.kind==='object'){
+    for(const p of shape.hint){
+      const x=p.x*b.width,y=p.y*b.height;
+      element('circle',{cx:x,cy:y,r:7,stroke:'white',fill:p.negative?'#9f3533':'#326345','pointer-events':'none'});
+      element('path',{d:'M'+(x-4)+' '+y+'h8'+(p.negative?'':'m-4 -4v8'),stroke:'white','stroke-width':2,'pointer-events':'none'});
+    }
+  }
+  if(maskDrag?.samples){
+    element('polyline',{points:maskDrag.samples.map(p=>[p.x*b.width,p.y*b.height].join(',')).join(' '),fill:'none',stroke:'#c8efbc','stroke-width':6,'stroke-linecap':'round','stroke-linejoin':'round','pointer-events':'none'});
+    return;
+  }
   if(show&&shape?.kind==='radial'){
     const x=shape.center.x*b.width,y=shape.center.y*b.height,long=Math.max(b.width,b.height),rx=shape.rx*long,ry=shape.ry*long,a=shape.angle*Math.PI/180;
     const attrs={cx:x,cy:y,rx,ry,transform:`rotate(${shape.angle} ${x} ${y})`,fill:'none'};
@@ -1700,9 +1745,76 @@ new ResizeObserver(()=>{fitPreview();queueMaskPaint();}).observe($('imageWrap'))
 $('preview').addEventListener('load',()=>{fitPreview();queueMaskPaint();});
 const svg=$('maskOverlay');
 function eventPoint(e){const b=svg.getBoundingClientRect();return {x:clamp(e.clientX-b.left,0,b.width),y:clamp(e.clientY-b.top,0,b.height)};}
+let objectBox=null;
+function boundsOf(samples){
+  const a=samples[0],b=samples.at(-1);
+  return [Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y)];
+}
+let selectingObject=false, objectEpoch=0, objectSource=null;
+function isCorrection(){return pendingMask==='include'||pendingMask==='exclude';}
+async function originalForObject(file){
+  if(objectSource?.file===file)return objectSource.img;
+  const img=new Image();
+  img.src=await api.libraryPreview({id:file.id,detail:true});
+  await img.decode();
+  if(current()===file)objectSource={file,img};
+  return img;
+}
+async function finishObject(d,f){
+  const preview=$('preview'),epoch=++objectEpoch,op=toolOperation,mode=pendingMask;
+  const component=isCorrection()?chosenComponent():null;
+  if(isCorrection()&&component?.shape.kind!=='object')return;
+  const previous=component?.shape;
+  if(previous?.hint.length>=32){toast('Se alcanzó el límite de puntos. Usá el pincel para continuar.');cancelMaskTool();return;}
+  const target=op==='new'?null:chosenMask();
+  if(!previewUrl||preview.src!==previewUrl||!preview.complete||!preview.naturalWidth){
+    toast('Esperá a que cargue la fotografía.');return;
+  }
+  selectingObject=true;
+  drawMasks();
+  try{
+    const img=await originalForObject(f);
+    if(epoch!==objectEpoch||current()!==f||pendingMask!==mode)return;
+    const canvas=document.createElement('canvas'),scale=1024/Math.max(img.naturalWidth,img.naturalHeight);
+    const width=canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+    const height=canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(img,0,0,width,height);
+    const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
+    const box=previous?.box??(mode==='frame'?objectBox:undefined);
+    const count=Math.min(6,d.samples.length);
+    const points=previous?[...previous.hint,{...d.samples[0],negative:mode==='exclude'}]:Array.from({length:count},(_,i)=>d.samples[Math.round(i*(d.samples.length-1)/Math.max(1,count-1))]);
+    if(box&&points.some(p=>p.x<box[0]||p.x>box[2]||p.y<box[1]||p.y>box[3])){
+      toast('Marcá un punto dentro del recuadro.');return;
+    }
+    const shape=structuredClone(await api.selectObject({rgba,width,height,points,box,prior:previous?.raster}));
+    if(epoch!==objectEpoch||current()!==f||tab!=='masks'||pendingMask!==mode||busy||
+       (component&&(component!==chosenComponent()||component.shape!==previous))||
+       op!==toolOperation||(target&&target!==chosenMask())||JSON.stringify(f.settings)!==JSON.stringify(d.before))return;
+    pendingMask=null;toolOperation='new';$('maskType').value='';
+    maskEdit(list=>{
+      if(component){
+        component.shape={...shape,softness:previous.softness??0};
+      }else if(target){
+        target.components.push({op,invert:false,shape});
+        activeComponent=target.components.length-1;
+      }else{
+        const m=makeMask(shape);m.name='Objeto '+m.id;
+        list.push(m);activeMaskId=m.id;activeComponent=0;
+      }
+    });
+  }catch(error){
+    if(epoch===objectEpoch&&current()===f)toast(error.message.includes('vacía')?'Probá con otro punto dentro del objeto.':'No se pudo seleccionar el objeto. Verificá la conexión para la descarga inicial.');
+  }finally{selectingObject=false;drawMasks();}
+}
 svg.onpointerdown=e=>{
   if(e.button!==0||maskDrag||!current()||busy||before)return;
   const f=current(),b=svg.getBoundingClientRect(),from=eventPoint(e),old=structuredClone(f.settings),previous=activeMaskId;
+  if(pendingMask==='object'||pendingMask==='frame'||isCorrection()){
+    if(selectingObject||f.kind!=='photo')return;
+    maskDrag={drawingBox:pendingMask==='frame'&&!objectBox,file:f.id,before:old,samples:[{x:from.x/b.width,y:from.y/b.height}]};
+    svg.setPointerCapture(e.pointerId);e.preventDefault();return;
+  }
   if(pendingMask){
     const shape=pendingMask==='brush'?{kind:'brush',strokes:[]}:createShape(pendingMask,from,{x:from.x+1,y:from.y+1},b);
     const target=toolOperation==='new'?null:chosenMask();
@@ -1725,6 +1837,14 @@ function moveMask(e){
   brushPointer={x:e.clientX,y:e.clientY};drawBrushCursor();
   if(!maskDrag||maskDrag.file!==current()?.id)return;
   const d=maskDrag,b=svg.getBoundingClientRect(),point=eventPoint(e);
+  if(d.samples){
+    if(isCorrection())return;
+    const last=d.samples.at(-1);
+    if(Math.hypot(point.x-last.x*b.width,point.y-last.y*b.height)>=4){
+      d.samples.push({x:point.x/b.width,y:point.y/b.height});queueMaskPaint();
+    }
+    return;
+  }
   d.distance=Math.hypot(point.x-d.from.x,point.y-d.from.y);
   if(d.stroke){
     const p={x:point.x/b.width,y:point.y/b.height},total=d.shape.strokes.reduce((sum,s)=>sum+s.points.length,0);
@@ -1744,6 +1864,17 @@ function endMask(cancel=false){
   if(!maskDrag)return;const d=maskDrag;maskDrag=null;
   const f=current();
   if(f?.id===d.file){
+    if(d.samples){
+      if(d.drawingBox){
+        const bounds=boundsOf(d.samples);
+        if(!cancel&&bounds[2]-bounds[0]>=.01&&bounds[3]-bounds[1]>=.01)objectBox=bounds;
+        else if(!cancel)toast('Arrastrá para dibujar un recuadro más grande.');
+        drawMasks();return;
+      }
+      if(!cancel&&(pendingMask==='object'||pendingMask==='frame'||isCorrection()))void finishObject(d,f);
+      else drawMaskOutline();
+      return;
+    }
     const tooSmall=d.creating&&d.creating!=='brush'&&(d.distance||0)<4;
     if(cancel||tooSmall){f.settings=d.before;activeMaskId=d.previous;activeComponent=Math.min(activeComponent,(chosenMask()?.components.length||1)-1);schedulePreview();}
     else{pendingMask=null;toolOperation="new";$("maskType").value="";commitEdit(f,d.before);f.recipe=null;edited();}

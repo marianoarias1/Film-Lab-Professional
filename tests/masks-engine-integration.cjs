@@ -14,6 +14,16 @@ const bin=process.env.FILMLAB_ENGINE||path.resolve('native/target/release/filmla
  await e.request('preview',{key:name,settings:{},time:.5,edge:320,output:before});
  await e.request('preview',{key:name,settings:{masks:[mask]},time:.5,edge:320,output:after});
  assert.notDeepEqual(await fs.readFile(before),await fs.readFile(after),name+' mask should change preview');
+ if(kind==='photo'){
+   const shape={kind:'object',hint:[{x:.5,y:.5}],raster:Buffer.alloc(65536,64).toString('base64')};
+   const settings={masks:[{...mask,components:[{op:'add',shape}]}]};
+   const objectPreview=path.join(out,name+'-object-preview.png');
+   await e.request('preview',{key:name,settings,time:.5,edge:320,output:objectPreview});
+   assert.notDeepEqual(await fs.readFile(before),await fs.readFile(objectPreview));
+   const output=path.join(out,name+'-object.png');
+   await e.request('export',{key:name,path:source,settings,output,encoding:'cpu'});
+   assert.equal((await fs.readFile(output))[24],16);
+ }
  const output=path.join(out,name+(kind==='video'?'.mp4':'.png'));await e.request('export',{key:name,path:source,settings:{masks:[mask]},output,encoding:'cpu'});assert((await fs.stat(output)).size>100);
  if(kind==='photo'){const b=await fs.readFile(output);assert.equal(b[24],16);}
  else{const r=spawnSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',output],{encoding:'utf8'});assert.equal(r.status,0);const meta=JSON.parse(r.stdout);assert(meta.streams.some(s=>s.codec_type==='audio'));assert(Math.abs(Number(meta.format.duration)-2)<.2);}

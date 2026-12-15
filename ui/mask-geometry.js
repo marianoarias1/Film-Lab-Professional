@@ -107,11 +107,34 @@ export function combineAlpha(base,zone,operation,first=false){
   if(operation==='intersect')return base*zone;
   return Math.max(base,zone);
 }
+// Sample the same signed logits at pixel centres as LightCraft's SegGrid.
+function objectAlpha(shape,b){
+  const alpha=new Float32Array(b.width*b.height);
+  const side=shape.raster?.length===349528?512:256;
+  const gain=2**(-clamp(Number(shape.softness)||0,-100,100)/50);
+  if(side===256&&shape.raster?.length!==87384)return alpha;
+  let raw;
+  try{raw=atob(shape.raster);}catch{return alpha;}
+  if(raw.length!==side*side)return alpha;
+  const grid=new Int8Array(raw.length);
+  for(let i=0;i<raw.length;i++)grid[i]=clamp(Math.round((raw.charCodeAt(i)<<24>>24)*gain),-127,127);
+  for(let y=0;y<b.height;y++){
+    const v=clamp((y+.5)*side/b.height-.5,0,side-1),dy=v%1;
+    for(let x=0;x<b.width;x++){
+      const u=clamp((x+.5)*side/b.width-.5,0,side-1),dx=u%1;
+      const i=Math.floor(v)*side+Math.floor(u);
+      const row=k=>grid[k]*(1-dx)+grid[k+(dx?1:0)]*dx;
+      const logit=row(i)*(1-dy)+row(i+(dy?side:0))*dy;
+      alpha[y*b.width+x]=1/(1+Math.exp(-logit/8));
+    }
+  }
+  return alpha;
+}
 export function maskCoverage(mask,b,brushCache={}){
-  if(mask.components.some(c=>!['radial','linear','brush'].includes(c.shape.kind)))return null;
+  if(mask.components.some(c=>!['radial','linear','brush','object'].includes(c.shape.kind)))return null;
   const alpha=new Float32Array(b.width*b.height);
   mask.components.forEach((c,index)=>{
-    const brush=c.shape.kind==='brush'?brushAlpha(c.shape.strokes,b,brushCache[index]??={}):null;
+    const brush=c.shape.kind==='object'?objectAlpha(c.shape,b):c.shape.kind==='brush'?brushAlpha(c.shape.strokes,b,brushCache[index]??={}):null;
     for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){
       const i=y*b.width+x;let a=brush?brush[i]:shapeAlpha(c.shape,x+.5,y+.5,b);
       if(c.invert)a=1-a;alpha[i]=combineAlpha(alpha[i],a,c.op||'add',index===0);
