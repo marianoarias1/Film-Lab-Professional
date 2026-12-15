@@ -12,3 +12,9 @@ Las máscaras anteriores de 256 × 256 siguen funcionando. Las nuevas usan una c
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime) ejecuta ambos modelos en CPU.
 
 Para probar la inferencia con Node, configurá FILMLAB_TEST_MODELS con una ruta de caché y ejecutá npm test. Si la carpeta está vacía, la prueba descarga los pesos. La prueba nativa compara el resultado de vista previa y exportación con una selección sintética y comprueba que ocultarla restaura el original.
+
+## Separar sujetos cercanos
+
+Elegí Nueva máscara → Encuadrar. Arrastrá un rectángulo que contenga la persona o el vehículo completo y luego trazá una línea dentro del sujeto. El recuadro limita la selección y las correcciones posteriores. Si queda parte del sujeto afuera, repetí el encuadre. En Objeto y Encuadrar se descartan las regiones aisladas sin puntos positivos. Para recuperar una región separada usá Incluir.
+
+Incluir conserva la selección anterior y Excluir solo puede reducirla. Si una corrección afecta demasiado, usá Deshacer antes de probar otro punto.

@@ -1420,7 +1420,9 @@ async function startGoogleImport() {
       return;
     }
     $("googleStatus").textContent=`${result.files.length} archivo(s) importados en disco.`+(result.canceled?" Importación cancelada; se conservaron las descargas completas.":"")+(result.failures.length?" No se pudieron importar: "+result.failures.join("; "):"");
-  }catch(e){$("googleStatus").textContent=e.message;}
+  }catch(e){
+    $("googleStatus").textContent=e.message.replace(/^Error invoking remote method 'google-import': (?:Error: )?/,'');
+  }
   finally {
     googleRunning = false;
     $("googleStart").hidden = !$("googleDialog").open;
@@ -1454,7 +1456,8 @@ function startMaskTool(operation='new'){
   if(!target&&(current().settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
   toolOperation=target?operation:'new';
   const type=$('maskType').value;
-  if(['radial','linear','brush','object'].includes(type)){
+  objectBox=null;
+  if(['radial','linear','brush','object','frame'].includes(type)){
     if(type==='brush')brushErase=false;
     pendingMask=type;if(toolOperation==='new')activeMaskId=-1;
     $('maskOutline').checked=true;drawMasks();return;
@@ -1483,8 +1486,8 @@ function openMaskPicker(op,maskId=null){
 $('newMaskGroup').onclick=()=>openMaskPicker('new');
 function maskToolPicker(op){
   const grid=makeEl('div',{className:'mask-tool-picker'});
-  for(const [type,icon,label]of [['object','◎','Objeto'],['radial','◯','Radial'],['linear','▱','Lineal'],['brush','✎','Pincel'],['shadows','◕','Sombras'],['midtones','◐','Medios tonos'],['lights','◔','Luces']]){
-    if(type==='object' && current()?.kind!=='photo')continue;
+  for(const [type,icon,label]of [['object','◎','Objeto'],['frame','▣','Encuadrar'],['radial','◯','Radial'],['linear','▱','Lineal'],['brush','✎','Pincel'],['shadows','◕','Sombras'],['midtones','◐','Medios tonos'],['lights','◔','Luces']]){
+    if(['object','frame'].includes(type) && current()?.kind!=='photo')continue;
     const b=makeEl('button',{className:'mask-tool-option',disabled:busy});b.setAttribute('aria-label',label);b.append(makeEl('span',{className:'mask-tool-icon'},icon),makeEl('span',{},label));
     b.onclick=()=>{maskPicker=null;$('maskType').value=type;startMaskTool(op);if(['shadows','midtones','lights'].includes(type))$('addMask').onclick();};grid.append(b);
   }
@@ -1564,6 +1567,10 @@ function drawMasks(){
   $("viewerMaskScope").textContent = scope.textContent;
   if(pendingMask){
     const help=makeEl('div',{className:'mask-tool-hint'});
+    if(pendingMask==='frame'){
+      help.append(makeEl('p',{},selectingObject?'Seleccionando objeto…':objectBox?'Hacé clic o trazá una línea dentro del sujeto. La selección se limita al recuadro.':'Arrastrá un recuadro alrededor del sujeto. Después marcalo por dentro. La primera vez se descargan 14 MB.'),makeEl('button',{className:'plain'},'Cancelar'));
+      help.lastChild.onclick=cancelMaskTool;box.append(help);return;
+    }
     if(isCorrection()){
       help.append(makeEl('p',{},selectingObject?'Refinando contorno…':pendingMask==='exclude'?'Hacé clic en la zona que sobra.':'Hacé clic en la parte que falta.'),makeEl('button',{className:'plain'},'Cancelar'));
       help.lastChild.onclick=cancelMaskTool;box.append(help);return;
@@ -1671,6 +1678,12 @@ function drawMaskOutline(){
     element('line',{x1:a.x,y1:a.y,x2:z.x,y2:z.y,stroke:'#f5fff8','stroke-width':1,'stroke-dasharray':dashed?'5 4':'none','pointer-events':'none'});
     element('line',{x1:a.x,y1:a.y,x2:z.x,y2:z.y,stroke:'transparent','stroke-width':16},action);
   };
+  const bounds=pendingMask==='frame'?(maskDrag?.drawingBox?boundsOf(maskDrag.samples):objectBox):isCorrection()?shape?.box:null;
+  if(bounds){
+    const [x,y,r,z]=bounds;
+    element('rect',{x:x*b.width,y:y*b.height,width:(r-x)*b.width,height:(z-y)*b.height,fill:'none',stroke:'#e0fcd1','stroke-width':2,'stroke-dasharray':'6 3','pointer-events':'none'});
+    if(maskDrag?.drawingBox)return;
+  }
   if(isCorrection()&&shape?.kind==='object'){
     for(const p of shape.hint){
       const x=p.x*b.width,y=p.y*b.height;
@@ -1732,6 +1745,11 @@ new ResizeObserver(()=>{fitPreview();queueMaskPaint();}).observe($('imageWrap'))
 $('preview').addEventListener('load',()=>{fitPreview();queueMaskPaint();});
 const svg=$('maskOverlay');
 function eventPoint(e){const b=svg.getBoundingClientRect();return {x:clamp(e.clientX-b.left,0,b.width),y:clamp(e.clientY-b.top,0,b.height)};}
+let objectBox=null;
+function boundsOf(samples){
+  const a=samples[0],b=samples.at(-1);
+  return [Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y)];
+}
 let selectingObject=false, objectEpoch=0, objectSource=null;
 function isCorrection(){return pendingMask==='include'||pendingMask==='exclude';}
 async function originalForObject(file){
@@ -1763,9 +1781,13 @@ async function finishObject(d,f){
     const ctx=canvas.getContext('2d');
     ctx.drawImage(img,0,0,width,height);
     const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
-    const count=Math.min(16,d.samples.length);
+    const box=previous?.box??(mode==='frame'?objectBox:undefined);
+    const count=Math.min(6,d.samples.length);
     const points=previous?[...previous.hint,{...d.samples[0],negative:mode==='exclude'}]:Array.from({length:count},(_,i)=>d.samples[Math.round(i*(d.samples.length-1)/Math.max(1,count-1))]);
-    const shape=structuredClone(await api.selectObject({rgba,width,height,points}));
+    if(box&&points.some(p=>p.x<box[0]||p.x>box[2]||p.y<box[1]||p.y>box[3])){
+      toast('Marcá un punto dentro del recuadro.');return;
+    }
+    const shape=structuredClone(await api.selectObject({rgba,width,height,points,box,prior:previous?.raster}));
     if(epoch!==objectEpoch||current()!==f||tab!=='masks'||pendingMask!==mode||busy||
        (component&&(component!==chosenComponent()||component.shape!==previous))||
        op!==toolOperation||(target&&target!==chosenMask())||JSON.stringify(f.settings)!==JSON.stringify(d.before))return;
@@ -1788,9 +1810,9 @@ async function finishObject(d,f){
 svg.onpointerdown=e=>{
   if(e.button!==0||maskDrag||!current()||busy||before)return;
   const f=current(),b=svg.getBoundingClientRect(),from=eventPoint(e),old=structuredClone(f.settings),previous=activeMaskId;
-  if(pendingMask==='object'||isCorrection()){
+  if(pendingMask==='object'||pendingMask==='frame'||isCorrection()){
     if(selectingObject||f.kind!=='photo')return;
-    maskDrag={file:f.id,before:old,samples:[{x:from.x/b.width,y:from.y/b.height}]};
+    maskDrag={drawingBox:pendingMask==='frame'&&!objectBox,file:f.id,before:old,samples:[{x:from.x/b.width,y:from.y/b.height}]};
     svg.setPointerCapture(e.pointerId);e.preventDefault();return;
   }
   if(pendingMask){
@@ -1843,7 +1865,13 @@ function endMask(cancel=false){
   const f=current();
   if(f?.id===d.file){
     if(d.samples){
-      if(!cancel&&(pendingMask==='object'||isCorrection()))void finishObject(d,f);
+      if(d.drawingBox){
+        const bounds=boundsOf(d.samples);
+        if(!cancel&&bounds[2]-bounds[0]>=.01&&bounds[3]-bounds[1]>=.01)objectBox=bounds;
+        else if(!cancel)toast('Arrastrá para dibujar un recuadro más grande.');
+        drawMasks();return;
+      }
+      if(!cancel&&(pendingMask==='object'||pendingMask==='frame'||isCorrection()))void finishObject(d,f);
       else drawMaskOutline();
       return;
     }

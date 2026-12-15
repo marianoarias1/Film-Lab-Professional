@@ -299,13 +299,14 @@ app.whenReady().then(async () => {
     const controller = new AbortController();
     googleImport = controller;
     try {
-      const secret = app.isPackaged
+      const packagedSecret = app.isPackaged
         ? await fs.readFile(path.join(process.resourcesPath, "google-photos-oauth.txt"), "utf8").catch(error => {
           if (error.code !== "ENOENT") throw error;
           return "";
         })
-        : process.env.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET;
-      if (!secret?.trim()) throw new Error("Google Fotos no está configurado en esta versión de FilmLab Professional.");
+        : "";
+      const secret = packagedSecret.trim() || process.env.FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET;
+      if (!secret?.trim()) throw new Error("Esta compilación no incluye la configuración de Google Fotos. Abrí la versión oficial o iniciá la versión de prueba con FILMLAB_GOOGLE_OAUTH_DESKTOP_SECRET.");
       const onRefreshToken = safeStorage.isEncryptionAvailable() ? rememberGoogle : undefined;
       if (connectOnly === true) {
         if (!onRefreshToken) throw new Error("No pudimos habilitar el almacenamiento protegido en este equipo.");

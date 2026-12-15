@@ -80,3 +80,34 @@ test('zoom only for compact objects and reject a conflicting second pass',()=>{
   assert.equal(consistent(coarse,new Int8Array(65536),crop),false);
   assert.equal(detailCrop(coarse.fill(20),[]),null);
 });
+
+test('only keep prompted islands and respect a tight frame',()=>{
+  const {isolate}=require('../desktop/object-mask.cjs');
+  const grid=Buffer.alloc(512*512,222);
+  for(let y=100;y<400;y++){
+    grid.fill(40,y*512+30,y*512+200);
+    grid.fill(40,y*512+300,y*512+490);
+  }
+  const left={x:.25,y:.5},right={x:.75,y:.5};
+  const one=isolate(Buffer.from(grid),[left]);
+  assert.ok(one.readInt8(256*512+128)>0);
+  assert.ok(one.readInt8(256*512+384)<0);
+  const two=isolate(Buffer.from(grid),[left,right],[.15,.1,.90,.9]);
+  assert.ok(two.readInt8(256*512+384)>0);
+  assert.ok(two.readInt8(256*512+50)<0);
+  assert.throws(()=>isolate(grid,[left],[.6,0,1,1]),/vacía/);
+});
+
+test('corrections keep prior coverage in the requested direction',()=>{
+  const {correct}=require('../desktop/object-mask.cjs');
+  for(const side of [256,512]){
+    const old=Buffer.alloc(side*side,40);
+    old.fill(216,old.length/2);
+    const next=Buffer.alloc(512*512,220);
+    next.fill(36,next.length/2);
+    const add=correct(Buffer.from(next),old.toString('base64'),false);
+    const remove=correct(Buffer.from(next),old.toString('base64'),true);
+    assert.deepEqual([add.readInt8(0),add.readInt8(add.length-1)],[40,36]);
+    assert.deepEqual([remove.readInt8(0),remove.readInt8(remove.length-1)],[-36,-40]);
+  }
+});

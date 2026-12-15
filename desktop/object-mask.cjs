@@ -79,14 +79,69 @@ function refine(coarse,rgba,w,h,fine,crop){
   return out;
 }
 
+// Retain only islands reached by a positive prompt. Keep a narrow transition
+// around the retained contour but suppress residual opacity elsewhere.
+function isolate(grid,points,box){
+  const side=512,seen=new Uint8Array(grid.length),queue=new Int32Array(grid.length);
+  let tail=0;
+  const inside=(x,y)=>!box||((x+.5)/side>=box[0]&&(x+.5)/side<=box[2]&&(y+.5)/side>=box[1]&&(y+.5)/side<=box[3]);
+  function visit(i){
+    if(!seen[i]&&grid[i]>0&&grid[i]<128&&inside(i%side,i>>9)){
+      seen[i]=1;queue[tail++]=i;
+    }
+  }
+  for(const p of points){
+    if(p.negative)continue;
+    const x=Math.min(511,Math.floor(p.x*512)),y=Math.min(511,Math.floor(p.y*512));
+    const start=tail;
+    for(let r=0;r<=4&&tail===start;r++){
+      for(let j=Math.max(0,y-r);j<=Math.min(511,y+r);j++)
+        for(let i=Math.max(0,x-r);i<=Math.min(511,x+r);i++)visit(j*512+i);
+    }
+  }
+  if(!tail)throw Error('Selección vacía');
+  for(let head=0;head<tail;head++){
+    const i=queue[head],x=i%512,y=i>>9;
+    if(x)visit(i-1);
+    if(x<511)visit(i+1);
+    if(y)visit(i-512);
+    if(y<511)visit(i+512);
+  }
+  for(let i=0;i<grid.length;i++){
+    if(seen[i])continue;
+    const x=i%512,y=i>>9;
+    if(!inside(x,y)||grid[i]<128){grid[i]=129;continue;}
+    if(!(x&&seen[i-1]||x<511&&seen[i+1]||y&&seen[i-512]||y<511&&seen[i+512]))
+      grid[i]=Math.max(129,Math.min(176,grid[i]));
+  }
+  return grid;
+}
+
+// Corrections are monotone. Excluding background cannot add a wall elsewhere,
+// and including a sleeve cannot remove the face. Older projects use 256².
+function correct(grid,prior,negative){
+  if(typeof prior!=='string'||![87384,349528].includes(prior.length))return grid;
+  const old=Buffer.from(prior,'base64');
+  if(![65536,262144].includes(old.length))return grid;
+  const combine=negative?Math.min:Math.max;
+  for(let i=0;i<grid.length;i++){
+    const j=old.length===grid.length?i:(i>>10)*256+((i%512)>>1);
+    grid.writeInt8(combine(grid.readInt8(i),old.readInt8(j)),i);
+  }
+  return grid;
+}
+
 function selector(dir) {
   let sessions, lastKey, embeddings, running = false;
-  return async ({rgba, width:w, height:h, points}) => {
+  return async ({rgba, width:w, height:h, points, box, prior}) => {
     if (running || ![w,h].every(n => Number.isInteger(n) && n > 0 && n <= 1024) ||
         !(rgba instanceof Uint8Array || rgba instanceof Uint8ClampedArray) || rgba.length !== w*h*4 ||
         !Array.isArray(points) || !points.length || points.length > 32 || points[0]?.negative ||
         !points.every(p => p && (p.negative===undefined || typeof p.negative==='boolean') && [p.x,p.y].every(t => Number.isFinite(t) && t >= 0 && t <= 1)))
       throw Error('Selección inválida');
+    if(box!==undefined&&(!Array.isArray(box)||box.length!==4||
+        !box.every(n=>Number.isFinite(n)&&n>=0&&n<=1)||box[2]-box[0]<.01||box[3]-box[1]<.01))
+      throw Error('Encuadre inválido');
     running = true;
     try {
       const ort = require('onnxruntime-node');
@@ -109,8 +164,13 @@ function selector(dir) {
         }
         const coords = points.flatMap(p=>[p.x*w,p.y*h]);
         const labels = points.map(p=>p.negative?0n:1n);
-        coords.push(0,0);
-        labels.push(-1n);
+        if(box){
+          coords.push(box[0]*w,box[1]*h,box[2]*w,box[3]*h);
+          labels.push(2n,3n);
+        }else{
+          coords.push(0,0);
+          labels.push(-1n);
+        }
         const {iou_scores, pred_masks} = await decoder.run({...features,
           input_points:new ort.Tensor('float32',Float32Array.from(coords),[1,1,labels.length,2]),
           input_labels:new ort.Tensor('int64',BigInt64Array.from(labels),[1,1,labels.length])
@@ -121,6 +181,15 @@ function selector(dir) {
           for(const p of points){
             const x=Math.min(255,Math.floor(p.x*w/4)), y=Math.min(255,Math.floor(p.y*h/4));
             if((pred_masks.data[i*65536+y*256+x]>0)===!!p.negative)score-=1;
+          }
+          if(box){
+            let area=0,spill=0;
+            for(let y=0;y<h/4;y+=2)for(let x=0;x<w/4;x+=2){
+              if(pred_masks.data[i*65536+y*256+x]<=0)continue;
+              area++;
+              if(x*4/w<box[0]||x*4/w>box[2]||y*4/h<box[1]||y*4/h>box[3])spill++;
+            }
+            score-=spill/Math.max(1,area);
           }
           return score;
         });
@@ -140,7 +209,7 @@ function selector(dir) {
         return new Int8Array(grid.buffer,grid.byteOffset,grid.length);
       }
       const coarse=await predict(rgba,w,h,points,true);
-      const crop=detailCrop(coarse,points);
+      const crop=box?null:detailCrop(coarse,points);
       let fine;
       if(crop){
         const view=new DataView(rgba.buffer,rgba.byteOffset,rgba.byteLength);
@@ -153,8 +222,9 @@ function selector(dir) {
         fine=await predict(pixels,w,h,local,false).catch(()=>null);
         if(fine && !consistent(coarse,fine,crop))fine=null;
       }
-      const grid=refine(coarse,rgba,w,h,fine,crop);
-      return {kind:'object',hint:points,detailPass:!!fine,raster:grid.toString('base64')};
+      const grid=isolate(refine(coarse,rgba,w,h,fine,crop),points,box);
+      correct(grid,prior,points.at(-1).negative);
+      return {kind:'object',hint:points,box,detailPass:!!fine,raster:grid.toString('base64')};
     } finally { running=false; }
   };
 }
@@ -170,4 +240,4 @@ function engineShape(key,value) {
   if(gain!==1)for(let i=0;i<grid.length;i++)grid.writeInt8(Math.max(-127,Math.min(127,Math.round(grid.readInt8(i)*gain))),i);
   return {kind:'object',hint:Array.isArray(hint)?hint.filter(p=>p&&!p.negative):[],seg:{side,data:deflateRawSync(grid).toString('base64')}};
 }
-module.exports={selector,engineShape,refine,detailCrop,consistent};
+module.exports={selector,engineShape,isolate,correct,refine,detailCrop,consistent};
