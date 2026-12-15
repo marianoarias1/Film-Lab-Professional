@@ -225,8 +225,13 @@ app.whenReady().then(async () => {
     if(url.protocol!=="https:")throw new Error("La fuente debe utilizar HTTPS.");
     await shell.openExternal(url.href);return true;
   });
+  const detectScene = require("./scene.cjs").detector(path.join(app.getPath("userData"), "models"));
   const selectObject = require("./object-mask.cjs").selector(path.join(app.getPath("userData"), "models"));
-  ipcMain.handle("select-object", (_, payload) => selectObject(payload));
+  const scene=require("./scene-refinement.cjs").scenePipeline(detectScene,selectObject);
+  ipcMain.handle("detect-scene", (_, payload) => scene.analyze(payload,(index,total)=>
+    sendToWindow("scene-progress",{index,total})));
+  ipcMain.on("cancel-scene",()=>scene.cancel());
+  ipcMain.handle("select-object", (_, payload) => scene.selectOne(payload));
   ipcMain.handle("boot", () => ({
     hello,
     error,
