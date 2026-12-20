@@ -95,7 +95,7 @@ function segment(output){
     }
     const n=counters[g.name]=(counters[g.name]||0)+1;
     const name=picked.some(o=>o!==g&&o.name===g.name)?g.name+' '+n:g.name;
-    return {name,primary:g===primary,grid,seed};
+    return {name,person:g.name==='Persona',primary:g===primary,grid,seed};
   }).filter(Boolean);
 }
 
@@ -121,10 +121,10 @@ function detector(dir){
         pixel_mask:new ort.Tensor('int64',new BigInt64Array(4096).fill(1n),[1,64,64])
       });
       const results=[];
-      for(const {name,primary,grid,seed} of segment(output)){
+      for(const {name,person,primary,grid,seed} of segment(output)){
         await new Promise(resolve=>setImmediate(resolve));
         const raster=refine(grid,rgba,w,h).toString('base64');
-        results.push({name,primary,shape:{kind:'object',hint:[seed],raster}});
+        results.push({name,person,primary,shape:{kind:'object',hint:[seed],raster}});
       }
       return results;
     }finally{running=false;}

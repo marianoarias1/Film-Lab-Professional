@@ -1551,9 +1551,10 @@ function cancelSceneAnalysis(){
   sceneJob.cancelled=true;
   api.cancelScene();
 }
-api?.onSceneProgress?.(({index,total})=>{
+api?.onSceneProgress?.(({index,total,stage})=>{
   if(!sceneJob||sceneJob.cancelled)return;
-  sceneJob.status='Refinando contornos · '+index+' de '+total;
+  sceneJob.status=(stage==='portrait'?'Analizando retrato · ':'Refinando contornos · ')+index+' de '+total+
+    (stage==='portrait'?' · Hasta 118 MB la primera vez.':'');
   if(sceneJob.file===current()&&tab==='masks')drawScene();
 });
 function setSceneEnabled(enabled){
@@ -1577,7 +1578,7 @@ async function analyzePhoto(file){
     ctx.drawImage(img,0,0,width,height);
     const rgba=new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer);
     const result=await api.detectScene({rgba,width,height});
-    if(relevant()&&result)sceneResult={file,items:result.items,failed:result.failed};
+    if(relevant()&&result)sceneResult={file,items:result.items,failed:result.failed,portraitFailed:result.portraitFailed,expanded:new Set()};
   }catch(error){
     if(relevant())sceneResult={file,error:error.message==='panorama'?'La foto es demasiado panorámica. Usá Objeto.':'No se pudo analizar. Verificá la conexión para la primera descarga o usá Objeto.'};
   }finally{
@@ -1587,7 +1588,7 @@ async function analyzePhoto(file){
 }
 function chooseSuggestion(item,label,invert){
   const file=current();
-  if(!sceneResult?.items?.includes(item)||sceneResult.file!==file||tab!=='masks'||busy||maskDrag||selectingObject||pendingMask)return;
+  if(!sceneResult?.items?.some(row=>row===item||row.parts?.includes(item))||sceneResult.file!==file||tab!=='masks'||busy||maskDrag||selectingObject||pendingMask)return;
   if((file.settings.masks?.length||0)>=32){toast('Podés crear hasta 32 máscaras por archivo.');return;}
   maskPicker=null;hoverMask=null;
   toolOperation='new';$('maskOutline').checked=true;
@@ -1612,7 +1613,7 @@ function drawScene(){
     b.onclick=fn;parent.append(b);return b;
   };
   if(!sceneEnabled){
-    note('Detección y refinamiento en tu equipo. Descarga inicial de hasta 101 MB.');
+    note('Detección y refinamiento en tu equipo. Descarga inicial de hasta 101 MB y hasta 118 MB adicionales si se detectan retratos.');
     action(panel,'Activar detección',()=>setSceneEnabled(true));return;
   }
   action(header,'Desactivar',()=>setSceneEnabled(false)).className='plain';
@@ -1626,13 +1627,14 @@ function drawScene(){
     action(panel,'Reintentar',()=>{sceneResult=null;drawScene();});return;
   }
   if(sceneResult.failed)note('SlimSAM no pudo terminar. Las zonas pendientes conservan su detección inicial.');
+  if(sceneResult.portraitFailed)note('No se pudo terminar el análisis de retratos. Las máscaras generales siguen disponibles.');
   const {items}=sceneResult;
   if(!items.length){note('Sin detecciones claras. Probá con Objeto o Encuadrar.');return;}
   const grid=makeEl('div',{className:'scene-options'});panel.append(grid);
-  function option(item,label,invert=false,key=false){
+  function option(item,label,invert=false,key=false,parent=grid,maskName=label){
     const suggestion={visible:true,invert,components:[{shape:item.shape,op:'add',invert:false}]};
-    const b=action(grid,label,()=>chooseSuggestion(item,label,invert));
-    b.title='Crear máscara · '+label;
+    const b=action(parent,label,()=>chooseSuggestion(item,maskName,invert));
+    b.title='Crear máscara · '+maskName;
     if(key)b.classList.add('scene-key');
     const show=()=>{if(file===current()&&!maskDrag){sceneHover=suggestion;drawMaskOutline();}};
     const hide=()=>{if(sceneHover===suggestion){sceneHover=null;drawMaskOutline();}};
@@ -1644,6 +1646,21 @@ function drawScene(){
     option(subject,'Fondo',true,true);
   }
   for(const item of items)option(item,item.name);
+  const result=sceneResult;
+  const portraits=items.filter(o=>o.parts?.length);
+  for(const person of portraits){
+    const group=makeEl('details',{className:'scene-portrait',open:result.expanded.has(person)});
+    group.ontoggle=()=>group.open?result.expanded.add(person):result.expanded.delete(person);
+    const summary=makeEl('summary',{},person.name+' · Zonas de retrato');
+    const zones=makeEl('div',{className:'scene-options'});
+    group.append(summary,zones);
+    for(const part of person.parts){
+      const name=person.name+' · '+part.name;
+      option(part,part.name+(part.estimated?' *':''),false,false,zones,name);
+    }
+    if(person.parts.some(p=>p.estimated))group.append(makeEl('p',{className:'help'},'* Estimación visual. Revisá el contorno al ampliar.'));
+    panel.append(group);
+  }
 }
 
 function drawMasks(){
