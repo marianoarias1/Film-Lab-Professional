@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  nativeImage,
   ipcMain,
   dialog,
   protocol,
@@ -35,6 +36,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 let win,
   engine,
+  thumbnails,
   store,
   cache,
   projectPath = null,
@@ -375,13 +377,10 @@ app.whenReady().then(async () => {
       await fs.rm(output, { force: true }).catch(() => {});
     }
   }));
-  ipcMain.handle("library-preview", (_, { id, detail } = {}) => serial(async () => {
-    const file = ensureFile(id);
-    if (file.kind !== "photo") throw new Error("Solo se pueden revisar fotografías.");
+  async function renderLibraryPreview(renderer, id, detail) {
     const output = path.join(cache, crypto.randomUUID() + ".png");
     try {
-      await activate(id);
-      await engine.request("preview", {
+      await renderer.request("preview", {
         key: id, settings: {}, time: 0, edge: detail === true ? 1800 : 320,
         draft: detail !== true, output,
       });
@@ -389,7 +388,20 @@ app.whenReady().then(async () => {
     } finally {
       await fs.rm(output, { force: true }).catch(() => {});
     }
-  }));
+  }
+  thumbnails = require("./thumbnails.cjs").createThumbnails({
+    nativeImage, platform: process.platform, worker: new Engine(binary, 2), render: renderLibraryPreview,
+  });
+  ipcMain.handle("library-preview", (_, { id, detail } = {}) => {
+    const file = ensureFile(id);
+    if (file.kind !== "photo" || file.missing) throw new Error("Fotografía no disponible.");
+    if (detail !== true) return thumbnails.get(file);
+    return serial(async () => {
+      await activate(id);
+      return renderLibraryPreview(engine, id, true);
+    });
+  });
+
   ipcMain.handle("detail-release", (_, { id } = {}) => serial(() => engine.request("detail-release", { key: id })));
   ipcMain.handle("detail-preview", (_, m) => serial(async () => {
     const file = await activate(m.id);
@@ -639,7 +651,7 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(__dirname, "..", "ui", "index.html"));
 });
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => {googleImport?.abort();engine?.stop();});
+app.on("before-quit", () => {googleImport?.abort();thumbnails?.stop();engine?.stop();});
 app.on("will-quit", () => {
   fs.rm(cache, { recursive: true, force: true }).catch(() => {});
 });
