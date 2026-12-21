@@ -360,6 +360,7 @@ struct Photo {
     info: SourceInfo,
     cache: StageCache,
     draft_cache: StageCache,
+    tile_cache: StageCache,
     width: usize,
     height: usize,
     warnings: Vec<String>,
@@ -481,6 +482,7 @@ fn photo(path: &str, edge: usize) -> Result<Photo> {
             info,
             cache: StageCache::default(),
             draft_cache: StageCache::default(),
+            tile_cache: StageCache::default(),
             width: dims.0,
             height: dims.1,
             warnings,
@@ -509,6 +511,7 @@ fn photo(path: &str, edge: usize) -> Result<Photo> {
             },
             cache: StageCache::default(),
             draft_cache: StageCache::default(),
+            tile_cache: StageCache::default(),
             width: w,
             height: h,
             warnings: vec![],
@@ -1111,7 +1114,9 @@ fn run(
                 render_quality(
                     &photo.pixels,
                     &photo.info,
-                    if draft {
+                    if draft && edge <= 320 {
+                        &photo.tile_cache
+                    } else if draft {
                         &photo.draft_cache
                     } else {
                         &photo.cache

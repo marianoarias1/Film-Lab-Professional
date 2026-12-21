@@ -2,9 +2,10 @@ const { spawn } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const readline = require("node:readline");
 class Engine extends EventEmitter {
-  constructor(binary) {
+  constructor(binary, maxThreads = 8) {
     super();
     this.binary = binary;
+    this.maxThreads = maxThreads;
     this.pending = new Map();
     this.nextId = 0;
   }
@@ -18,7 +19,7 @@ class Engine extends EventEmitter {
         RAYON_NUM_THREADS: String(
           Math.max(
             1,
-            Math.min(8, require("node:os").availableParallelism() - 1),
+            Math.min(this.maxThreads, require("node:os").availableParallelism() - 1),
           ),
         ),
       },

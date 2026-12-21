@@ -72,7 +72,7 @@ const filmstripPreviews = new FilmstripPreviews({
   request: file => api.libraryPreview({id:file.id}),
   has: file => thumbnails.has(file),
   present: async (file,source) => { const image=new Image(); image.src=source; await image.decode(); updateThumbnail(file,image); },
-  canRun: () => !!api && !busy && !previewQueue.running && !previewQueue.pending,
+  canRun: () => !!api && !libraryOpen() && panelState.files && !busy && !previewQueue.running && !previewQueue.pending,
 });
 let busy = false,
   group = "light",
@@ -312,7 +312,20 @@ function filmstripCaption(file) {
   const megapixels = Math.round(file.width * file.height / 1e6);
   return megapixels > 0 ? `${adjustment} · ${megapixels} MP` : adjustment;
 }
+const visibleStrip = new Map();
+const stripObserver = new IntersectionObserver(changes => {
+  for (const { target, isIntersecting } of changes) {
+    if (target.parentElement !== $("filmstrip")) continue;
+    if (isIntersecting) visibleStrip.set(target, target.stripFile);
+    else visibleStrip.delete(target);
+  }
+  filmstripPreviews.setFiles([...visibleStrip.values()]);
+}, { root: $("filmstrip"), rootMargin: "0px 160px" });
 function drawFiles() {
+  stripObserver.disconnect();
+  stripObserver.takeRecords();
+  visibleStrip.clear();
+  filmstripPreviews.setFiles([]);
   const list = $("filmstrip");
   const scrollLeft = list.scrollLeft;
   list.replaceChildren();
@@ -380,9 +393,12 @@ function drawFiles() {
       }
     };
     list.append(item);
+    if (f.kind === "photo" && f !== current() && !thumbnails.has(f)) {
+      item.stripFile = f;
+      stripObserver.observe(item);
+    }
   }
   list.scrollLeft = scrollLeft;
-  filmstripPreviews.setFiles(state.files);
   updateButtons();
 }
 function drawRecipes() {
@@ -419,7 +435,6 @@ function drawRecipes() {
       f.recipe = r.id;
       commitEdit(f, old);
       drawControls();
-      drawFiles();
       edited();
     };
     const row=makeEl("div",{className:"recipe-row"});row.append(button);
@@ -796,10 +811,16 @@ function schedulePreview(draft = false) {
   const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt};
   // Submit immediately: waiting for the user to pause starves continuous drags.
   previewQueue.request({...job,draft:true});
-  if (!draft) renderTimer = setTimeout(() => {
-    if(revision === previewRevision && file.id === state.activeId && !busy)
-      previewQueue.request({...job,draft:false,inputAt:performance.now(),refinement:true});
-  },180);
+  function refine() {
+    if (revision !== previewRevision || file.id !== state.activeId || busy || libraryOpen()) return;
+    // A slow open must not displace the latest pending interactive draft.
+    if (previewQueue.running || previewQueue.pending) {
+      renderTimer = setTimeout(refine, 80);
+      return;
+    }
+    previewQueue.request({...job,draft:false,inputAt:performance.now(),refinement:true});
+  }
+  if (!draft) renderTimer = setTimeout(refine, 320);
 }
 async function importFiles() {
   if (busy) return;

@@ -2,7 +2,7 @@
 export function mountRecipePreviews({ scroll, request, canRender }) {
   let context = null, generation = 0, entries = new Map(), visible = new Set();
   let timer = null, running = false, enabled = false, quietUntil = 0;
-  const thumbnails = new Map();
+  const thumbnails = new Map(), retried = new Set();
 
   function placeholder(slot) {
     const ns = "http://www.w3.org/2000/svg";
@@ -55,6 +55,11 @@ export function mountRecipePreviews({ scroll, request, canRender }) {
     try {
       const src = await request({ id, time, settings: recipe.settings });
       if (revision !== generation) return;
+      if (!src && !retried.has(recipe.id)) {
+        retried.add(recipe.id);
+        quietUntil = Math.max(quietUntil, performance.now() + 350);
+        return;
+      }
       thumbnails.set(recipe.id, src);
       for (const [slot, item] of entries) if (item.id === recipe.id) paint(slot, src);
     } catch {
@@ -80,6 +85,7 @@ export function mountRecipePreviews({ scroll, request, canRender }) {
     context = next;
     generation++;
     thumbnails.clear();
+    retried.clear();
     for (const slot of entries.keys()) placeholder(slot);
     schedule();
   }
@@ -103,7 +109,7 @@ export function mountRecipePreviews({ scroll, request, canRender }) {
       if (!enabled) { clearTimeout(timer); timer = null; }
       else schedule();
     },
-    pause() { quietUntil = performance.now() + 260; },
+    pause() { quietUntil = performance.now() + 420; },
     wake: schedule,
   };
 }
