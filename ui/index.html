@@ -203,6 +203,10 @@
                 <button data-scope="parade" aria-pressed="false">Parade RGB</button>
               </div>
               <canvas id="scopePlot" role="img" aria-label="Histograma RGB de la vista previa"></canvas>
+              <label id="scopeGain" hidden>Intensidad del trazo
+                <input id="scopeIntensity" type="range" min="25" max="250" step="5" value="100">
+                <span id="scopePercent">100%</span>
+              </label>
               <div class="scope-legend" aria-hidden="true"><span class="scope-red">R</span><span class="scope-green">G</span><span class="scope-blue">B</span><span id="scopeSource">Vista previa · SDR</span></div>
             </div>
           </section>
