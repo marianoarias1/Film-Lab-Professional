@@ -1,3 +1,4 @@
+import {Navigation} from "./navigation.js";
 import {FilmstripPreviews} from "./filmstrip-previews.js";
 import {addCurvePoint, moveCurvePoint} from "./curve-tools.js";
 import { drawGlowControls } from "./glow-controls.js";
@@ -70,7 +71,7 @@ function updateThumbnail(file, image) {
 }
 const filmstripPreviews = new FilmstripPreviews({
   request: file => api.libraryPreview({id:file.id}),
-  has: file => thumbnails.has(file),
+  has: file => file === current() || thumbnails.has(file),
   present: async (file,source) => { const image=new Image(); image.src=source; await image.decode(); updateThumbnail(file,image); },
   canRun: () => !!api && !libraryOpen() && panelState.files && !busy && !previewQueue.running && !previewQueue.pending,
 });
@@ -393,8 +394,8 @@ function drawFiles() {
       }
     };
     list.append(item);
-    if (f.kind === "photo" && f !== current() && !thumbnails.has(f)) {
-      item.stripFile = f;
+    item.stripFile = f;
+    if (f.kind === "photo" && !thumbnails.has(f)) {
       stripObserver.observe(item);
     }
   }
@@ -701,9 +702,49 @@ $("resetCurve").onclick = () => {
   drawCurve();
   edited();
 };
+const provisional = document.createElement("canvas");
+provisional.hidden = true;
+provisional.setAttribute("aria-hidden", "true");
+provisional.style.cssText = "width:100%;height:100%;object-fit:contain;pointer-events:none";
+$("imageWrap").prepend(provisional);
+let direction = 1;
+const navigation = new Navigation({
+  ready: () => !busy && !libraryOpen() && !before && !previewQueue.running && !previewQueue.pending,
+  request: api?.navigationPreview && (async (id, settings) => {
+    const src = await api.navigationPreview({ id, settings });
+    if (!src) return null;
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    return image;
+  }),
+});
+function showProvisional(file) {
+  provisional.hidden = true;
+  if (file.missing || file.kind !== "photo") return;
+  const revision = previewRevision;
+  function show(image) {
+    if (current() !== file || !$("preview").hidden || previewUrl) return;
+    provisional.width = image.naturalWidth;
+    provisional.height = image.naturalHeight;
+    provisional.getContext("2d").drawImage(image, 0, 0);
+    provisional.hidden = false;
+  }
+  const draft = navigation.get(file);
+  if (draft) show(draft);
+  else if (thumbnails.has(file)) {
+    const thumb = new Image();
+    thumb.src = thumbnails.get(file);
+    thumb.decode().then(() => {
+      if (previewRevision === revision) show(thumb);
+    }).catch(() => {});
+  }
+}
 function activate(id) {
   if (busy) return;
   detailInspector.close();
+  const previous = current();
+  const wasSync = syncSelecting;
   if (id !== state.activeId && syncSelecting) resetSyncSelection();
   endMask(true);
   maskPicker=null;hoverMask=null;
@@ -713,6 +754,8 @@ function activate(id) {
   stopPlayback();
   state.activeId = id;
   previewRevision++;
+  navigation.cancel();
+  provisional.hidden = true;
   previewQueue.invalidate();
   originalUrl = null;
   objectSource=null;cancelSceneAnalysis();sceneResult=null;sceneHover=null;
@@ -728,10 +771,19 @@ function activate(id) {
       ? "VIDEO · PROCESAMIENTO POR FOTOGRAMA"
       : "FOTOGRAFÍA · REVELADO NO DESTRUCTIVO";
   $("warning").hidden = true;
-  drawFiles();
+  const strip = $("filmstrip");
+  const index = state.files.indexOf(f);
+  if (previous && previous !== f) direction = index > state.files.indexOf(previous) ? 1 : -1;
+  if (!wasSync && previous && previous !== f && strip.children.length === state.files.length &&
+      strip.children[index]?.stripFile === f) {
+    strip.querySelector(".file.active")?.classList.remove("active");
+    strip.children[index].classList.add("active");
+    updateButtons();
+  } else drawFiles();
   drawRecipes();
   drawControls();
   schedulePreview();
+  showProvisional(f);
   saveSoon();
 }
 const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -743,6 +795,7 @@ const previewQueue = new PreviewQueue({
   },
   onError: (error, job) => {
     if (job.id !== state.activeId) return;
+    provisional.hidden = true;
     $("warning").textContent = error.message;
     $("warning").hidden = false;
     $("renderTime").textContent = "Error al revelar";
@@ -753,6 +806,11 @@ const previewQueue = new PreviewQueue({
     const image = new Image(); image.crossOrigin = "anonymous"; image.src = result.url;
     await image.decode();
     if (!isCurrent() || job.id !== state.activeId || busy) return false;
+    provisional.hidden = true;
+    if (job.draft && job.revision === previewRevision && current().kind === "photo")
+      navigation.remember(current(), job.settings, image);
+    if (job.refinement && job.revision === previewRevision)
+      navigation.plan(state.files, current(), direction);
     previewAspect??=image.naturalWidth/image.naturalHeight;
     fitPreview();
     previewUrl = result.url;
@@ -801,6 +859,7 @@ function syncRecipeContext() {
     : null);
 }
 function schedulePreview(draft = false) {
+  navigation.cancel();
   detailInspector.update();
   recipePreviews.pause();
   clearTimeout(renderTimer);
@@ -1080,6 +1139,7 @@ async function restore(p) {
   resetSyncSelection();
   state.name = p.name;
   showProjectStatus("Guardado");
+  navigation.cache.clear();
   state.files = p.files.map((f) => ({
     ...newFile(f),
     settings: restoreSettings(f, f.settings),
@@ -1137,6 +1197,8 @@ $("filmstrip").ondblclick = async (e) => {
     const f = state.files[i],
       updated = await api.relink(f.id);
     if (updated) {
+      thumbnails.delete(f);
+      navigation.cache.delete(f);
       Object.assign(f, updated);
       library.invalidate(f);
       recipePreviews.setContext(null);
@@ -1147,12 +1209,15 @@ $("filmstrip").ondblclick = async (e) => {
   }
 };
 function clearEditor() {
+  navigation.cache.clear();
   detailInspector.close();
   maskPicker=null;hoverMask=null;
   resetZoom();
   endMask(true);
   pendingMask=null;
   previewRevision++;
+  navigation.cancel();
+  provisional.hidden = true;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
@@ -1242,6 +1307,8 @@ async function doExport(files, proxy = false) {
   drawMaskOutline();
   busy = true;
   cancelPending = false;
+  navigation.cancel();
+  provisional.hidden = true;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   previewRevision++;
@@ -2040,10 +2107,13 @@ $('confirmRemoveFile').onclick=async()=>{
   const index=state.files.findIndex(f=>f.id===removeFileId);$('removeFileDialog').close();removeFileId=null;
   if(index<0)return;
   endMask(true);cancelMaskTool();stopPlayback();
+  navigation.cancel();
+  provisional.hidden = true;
   previewQueue.invalidate();clearTimeout(renderTimer);previewRevision++;
   busy=true;updateButtons();
   try{
     const file=state.files[index];await api.removeFile(file.id);
+    navigation.cache.delete(file);
     forgetFileHistory(file);
     const wasActive=file.id===state.activeId;state.files.splice(index,1);busy=false;
     syncSelection.delete(file.id);
@@ -2138,6 +2208,8 @@ function showLibrary() {
   endBefore();
   stopPlayback();
   previewRevision++;
+  navigation.cancel();
+  provisional.hidden = true;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   recipePreviews.pause();

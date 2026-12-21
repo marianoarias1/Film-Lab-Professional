@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld(
     importFiles: () => ipcRenderer.invoke("import"),
     releaseDetail: payload => ipcRenderer.invoke("detail-release", payload),
     detailPreview: payload => ipcRenderer.invoke("detail-preview", payload),
+    navigationPreview: payload => ipcRenderer.invoke("navigation-preview", payload),
     libraryPreview: payload => ipcRenderer.invoke("library-preview", payload),
     recipePreview: payload => ipcRenderer.invoke("recipe-preview", payload),
     preview: (payload) => ipcRenderer.invoke("preview", payload),
