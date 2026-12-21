@@ -430,6 +430,11 @@
         <h2 id="settingsTitle">Ajustes</h2>
         <form method="dialog"><button class="dialog-close" aria-label="Cerrar ajustes"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form>
       </div>
+      <section class="gpu-settings">
+        <h3>Rendimiento</h3>
+        <label><input type="checkbox" id="gpuEnabled" aria-describedby="gpuStatus" checked> Acelerar la vista previa con GPU</label>
+        <p id="gpuStatus" role="status"></p>
+      </section>
       <div class="settings-section">
         <h3>Google Fotos</h3>
         <p id="googleConnectionStatus" role="status"></p>

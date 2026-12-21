@@ -628,3 +628,7 @@ main.workspace.filters-open.inspector-closed { grid-template-columns: clamp(198p
 #exportDialog .export-basics > label { margin-top: 0; }
 #exportDialog .export-basics select { margin: 0; min-height: 34px; padding: 6px 9px; }
 #exportDialog #deliveryInfo { margin: 9px 0; }
+
+.gpu-settings { border-bottom: 1px solid var(--line); margin-bottom: 16px; padding: 8px 0 14px; }
+.gpu-settings label { display: flex; gap: 8px; align-items: center; margin: 10px 0 4px; color: var(--ink); }
+#gpuStatus { font-size: 12px; color: var(--muted); margin: 0; line-height: 1.45; }

@@ -1,3 +1,4 @@
+import { mountGpuPreview } from "./gpu-preview.js";
 import {Navigation} from "./navigation.js";
 import {FilmstripPreviews} from "./filmstrip-previews.js";
 import {addCurvePoint, moveCurvePoint} from "./curve-tools.js";
@@ -40,6 +41,8 @@ let activeMaskId=null, brushSize=.05, brushFeather=60, brushErase=false, maskDra
 const $ = (id) => document.getElementById(id),
   api = window.filmLab;
 mountScopes($);
+let displayedDraft = null;
+const gpu = mountGpuPreview($, () => schedulePreview(true));
 const state = { name: "Sin título", files: [], activeId: null };
 const thumbnails = new WeakMap();
 const thumbnailCanvas = document.createElement("canvas");
@@ -73,7 +76,7 @@ const filmstripPreviews = new FilmstripPreviews({
   request: file => api.libraryPreview({id:file.id}),
   has: file => file === current() || thumbnails.has(file),
   present: async (file,source) => { const image=new Image(); image.src=source; await image.decode(); updateThumbnail(file,image); },
-  canRun: () => !!api && !libraryOpen() && panelState.files && !busy && !previewQueue.running && !previewQueue.pending,
+  canRun: () => !!api && !libraryOpen() && panelState.files && !busy && !gpu.visible && !previewQueue.running && !previewQueue.pending,
 });
 let busy = false,
   group = "light",
@@ -480,6 +483,10 @@ function slider(def, scope = "") {
     if (!gesture && current())
       gesture = {
         id: current().id,
+        // Freeze the last exact image for the entire gesture. Never accumulate
+        // shader changes or sample the previous photo during rapid navigation.
+        base: displayedDraft?.id === current().id && displayedDraft.revision === previewRevision
+          ? displayedDraft.image : null,
         before: structuredClone(current().settings),
       };
   };
@@ -498,6 +505,17 @@ function slider(def, scope = "") {
     setSettingValue(f.settings,key,Number(input.value));
     f.recipe = null;
     output.value = input.value;
+    if (gesture?.base && gesture.id === f.id && f.kind === "photo" &&
+        tab === "edit" && !before && !libraryOpen() && !$("preview").hidden &&
+        $("playback").hidden && $("detailInspector").hidden &&
+        gpu.drag(gesture.base, key, Number(input.value) - settingValue(gesture.before,key))) {
+      clearTimeout(renderTimer);
+      navigation.cancel();
+      recipePreviews.pause();
+      previewQueue.invalidate();
+      previewRevision++;
+      return;
+    }
     schedulePreview(true);
   };
   const finish = () => {
@@ -756,6 +774,8 @@ function activate(id) {
   previewRevision++;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   originalUrl = null;
   objectSource=null;cancelSceneAnalysis();sceneResult=null;sceneHover=null;
@@ -795,6 +815,7 @@ const previewQueue = new PreviewQueue({
   },
   onError: (error, job) => {
     if (job.id !== state.activeId) return;
+    gpu.stop();
     provisional.hidden = true;
     $("warning").textContent = error.message;
     $("warning").hidden = false;
@@ -805,7 +826,10 @@ const previewQueue = new PreviewQueue({
     // Decode before replacing the visible image, retaining the previous preview meanwhile.
     const image = new Image(); image.crossOrigin = "anonymous"; image.src = result.url;
     await image.decode();
-    if (!isCurrent() || job.id !== state.activeId || busy) return false;
+    if (!isCurrent() || job.id !== state.activeId || busy ||
+        (gpu.visible && job.revision !== previewRevision)) return false;
+    gpu.stop();
+    displayedDraft = { id: job.id, revision: job.revision, image };
     provisional.hidden = true;
     if (job.draft && job.revision === previewRevision && current().kind === "photo")
       navigation.remember(current(), job.settings, image);
@@ -850,7 +874,7 @@ const recipePreviews = mountRecipePreviews({
   scroll: $("filtersPanel"),
   request: api?.recipePreview,
   canRender: () => !libraryOpen() && !!previewUrl && !busy && !before && $("playback").hidden
-    && !previewQueue.running && !previewQueue.pending,
+    && !gpu.visible && !previewQueue.running && !previewQueue.pending,
 });
 function syncRecipeContext() {
   const file = current();
@@ -859,6 +883,7 @@ function syncRecipeContext() {
     : null);
 }
 function schedulePreview(draft = false) {
+  gpu.settle();
   navigation.cancel();
   detailInspector.update();
   recipePreviews.pause();
@@ -983,6 +1008,7 @@ $("before").onpointerdown = async (e) => {
   if (!current() || busy) return;
   e.preventDefault();
   $("before").setPointerCapture(e.pointerId);
+  gpu.stop();
   before = true;
   drawMaskOutline();
   const token = ++beforeToken;
@@ -1218,6 +1244,8 @@ function clearEditor() {
   previewRevision++;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
@@ -1309,6 +1337,8 @@ async function doExport(files, proxy = false) {
   cancelPending = false;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   previewRevision++;
@@ -2109,6 +2139,8 @@ $('confirmRemoveFile').onclick=async()=>{
   endMask(true);cancelMaskTool();stopPlayback();
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();clearTimeout(renderTimer);previewRevision++;
   busy=true;updateButtons();
   try{
@@ -2210,6 +2242,8 @@ function showLibrary() {
   previewRevision++;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   recipePreviews.pause();
