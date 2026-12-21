@@ -169,6 +169,7 @@ async function confirmReplace() {
   });
   return r.response === 1;
 }
+if (process.platform === "win32") app.setAppUserModelId("app.filmlab.professional");
 app.whenReady().then(async () => {
   cache = path.join(
     app.getPath("temp"),
@@ -624,6 +625,7 @@ app.whenReady().then(async () => {
     return f;
   });
   win = new BrowserWindow({
+    ...(process.platform === "win32" ? { icon: path.join(__dirname, "filmlab.ico") } : {}),
     width: 1500,
     height: 980,
     minWidth: 1100,
