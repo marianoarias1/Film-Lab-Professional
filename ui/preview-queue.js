@@ -17,10 +17,26 @@ export class PreviewQueue {
     this.coalesced = 0;
   }
   invalidate() {
+    this.latestPhoto = null;
     this.epoch++;
     this.pending = null;
   }
+  // Promote the last exact request on release, whether queued, rendering,
+  // decoding or already on screen. Never match across photos or backends.
+  requestPhoto(job) {
+    const key = JSON.stringify([job.id, job.time, job.gpu, job.settings]);
+    if (this.latestPhoto?.key === key) {
+      Object.assign(this.latestPhoto.job, {
+        interactive: job.interactive, refinement: job.refinement, revision: job.revision,
+      });
+      return true;
+    }
+    this.request(job);
+    this.latestPhoto = {key, job:this.pending};
+    return false;
+  }
   request(job) {
+    this.latestPhoto = null;
     if (this.pending) this.coalesced++;
     this.pending = { ...job, epoch: this.epoch };
     if (!this.scheduled) {
@@ -37,16 +53,16 @@ export class PreviewQueue {
     this.onBusy(true);
     const job = this.pending;
     this.pending = null;
-    const current = () => job.epoch === this.epoch;
+    const current = () => job.epoch === this.epoch &&
+      (!this.pending || (job.draft && this.pending.draft) || (job.interactive && this.pending.interactive));
     const started = this.now();
     try {
       const result = await this.render(job);
       const received = this.now();
-      // A late full-quality refinement must not replace a more recent gesture.
-      const supersededRefinement = !job.draft && !!this.pending;
       let presented = false;
-      if (current() && !supersededRefinement)
+      if (current())
         presented = (await this.present(result, job, current)) !== false;
+      if (!presented && this.latestPhoto?.job === job) this.latestPhoto = null;
       this.onSample({
         job,
         result,
@@ -57,6 +73,7 @@ export class PreviewQueue {
         inputToPaintMs: presented ? this.now() - job.inputAt : null,
       });
     } catch (error) {
+      if (this.latestPhoto?.job === job) this.latestPhoto = null;
       if (current()) this.onError(error, job);
     } finally {
       this.running = false;

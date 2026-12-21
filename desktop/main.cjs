@@ -352,7 +352,7 @@ app.whenReady().then(async () => {
       const f = await activate(m.id);
       const openMs = performance.now()-started;
       const output = path.join(cache,crypto.randomUUID()+".png");
-      const draft = !!m.draft && !(f.kind === "photo" && m.editing);
+      const draft = !!m.draft;
       const edge = draft ? 640 : f.kind === "photo" ? 1800 : 1500;
       const settings = m.original ? {} : m.settings;
       const result = await engine.request("preview",{

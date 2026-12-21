@@ -42,7 +42,7 @@ const $ = (id) => document.getElementById(id),
   api = window.filmLab;
 mountScopes($);
 let displayedDraft = null;
-const gpu = mountGpuPreview($, () => schedulePreview());
+const gpu = mountGpuPreview($, () => { previewQueue.invalidate(); schedulePreview(); });
 const state = { name: "Sin título", files: [], activeId: null };
 const thumbnails = new WeakMap();
 const thumbnailCanvas = document.createElement("canvas");
@@ -76,7 +76,7 @@ const filmstripPreviews = new FilmstripPreviews({
   request: file => api.libraryPreview({id:file.id}),
   has: file => file === current() || thumbnails.has(file),
   present: async (file,source) => { const image=new Image(); image.src=source; await image.decode(); updateThumbnail(file,image); },
-  canRun: () => !!api && !libraryOpen() && panelState.files && !busy && !gpu.visible && !previewQueue.running && !previewQueue.pending,
+  canRun: () => !!api && !libraryOpen() && panelState.files && !busy && !previewQueue.running && !previewQueue.pending,
 });
 let busy = false,
   group = "light",
@@ -481,16 +481,8 @@ function slider(def, scope = "") {
   el.append(row, input);
   const start = () => {
     if (!gesture && current()) {
-      const sameFile = displayedDraft?.id === current().id;
-      const exact = sameFile && displayedDraft.revision === previewRevision;
-      const repeat = sameFile && displayedDraft.pendingKey === key &&
-        displayedDraft.pendingRevision === previewRevision;
       gesture = {
         id: current().id,
-        // Freeze the last exact image for the entire gesture. Never accumulate
-        // shader changes or sample the previous photo during rapid navigation.
-        base: exact || repeat ? displayedDraft.image : null,
-        origin: repeat ? displayedDraft.origin : settingValue(current().settings, key),
         before: structuredClone(current().settings),
       };
     }
@@ -507,34 +499,20 @@ function slider(def, scope = "") {
     start();
     const f = current();
     if (!f || busy) return;
+    if (gesture) gesture.input = true;
     setSettingValue(f.settings,key,Number(input.value));
     f.recipe = null;
     output.value = input.value;
-    if (gesture?.base && gesture.id === f.id && f.kind === "photo" &&
-        tab === "edit" && !before && !libraryOpen() && !$("preview").hidden &&
-        $("playback").hidden && $("detailInspector").hidden &&
-        gpu.drag(gesture.base, key, Number(input.value) - gesture.origin)) {
-      gesture.interactive = true;
-      clearTimeout(renderTimer);
-      navigation.cancel();
-      recipePreviews.pause();
-      previewQueue.invalidate();
-      previewRevision++;
-      return;
-    }
     schedulePreview(true);
   };
   const finish = () => {
     const f = current();
     if (gesture && gesture.id === f?.id) {
-      const { interactive, origin, base } = gesture;
+      const gestureInput = gesture.input;
       const changed = commitEdit(f, gesture.before);
       gesture = null;
-      if (!changed && !interactive && displayedDraft?.revision === previewRevision) return;
+      if (!changed && !gestureInput) return;
       edited({ finalOnly: f.kind === "photo" });
-      if (interactive && base === displayedDraft?.image) {
-        Object.assign(displayedDraft, { pendingKey:key, pendingRevision:previewRevision, origin });
-      }
     }
   };
   input.onchange = finish;
@@ -819,7 +797,7 @@ function activate(id) {
 }
 const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const previewQueue = new PreviewQueue({
-  render: job => api.preview({...job,gpu:gpu.enabled}),
+  render: job => api.preview(job),
   onBusy: active => {
     $("renderStatus").hidden = !active;
     if (!active) { recipePreviews.wake(); filmstripPreviews.wake(); }
@@ -837,21 +815,12 @@ const previewQueue = new PreviewQueue({
     // Decode before replacing the visible image, retaining the previous preview meanwhile.
     const image = new Image(); image.crossOrigin = "anonymous"; image.src = result.url;
     await image.decode();
-    if (!isCurrent() || job.id !== state.activeId || busy ||
-        (gpu.visible && job.revision !== previewRevision)) return false;
-    if (gpu.visible && !before) {
-      // Keep the overlay until the actual DOM image (not just the preloader)
-      // is ready to paint. A new gesture or photo may invalidate this await.
-      $("preview").src = result.url;
-      try { await $("preview").decode(); }
-      catch (error) { if (isCurrent() && !before) throw error; }
-      if (!isCurrent() || job.id !== state.activeId || busy || job.revision !== previewRevision) return false;
-    }
+    if (!isCurrent() || job.id !== state.activeId || busy) return false;
     if (!before && current().kind === "photo") gpu.present(image,result);
     else gpu.stop();
     displayedDraft = { id: job.id, revision: job.revision, image };
     provisional.hidden = true;
-    if (job.draft && !job.editing && job.revision === previewRevision && current().kind === "photo")
+    if (job.draft && job.revision === previewRevision && current().kind === "photo")
       navigation.remember(current(), job.settings, image);
     if (job.refinement && job.revision === previewRevision)
       navigation.plan(state.files, current(), direction);
@@ -865,7 +834,7 @@ const previewQueue = new PreviewQueue({
     $("renderTime").textContent = "";
     $("engineStatus").textContent = (result.photoBackend === "gpu" ? "GPU" : "CPU") + " · float32";
     const file = current();
-    if (!job.draft || !thumbnails.has(file)) updateThumbnail(file, image);
+    if ((!job.draft && !job.interactive) || !thumbnails.has(file)) updateThumbnail(file, image);
     Object.assign(file, {width:result.meta.width,height:result.meta.height,duration:result.meta.duration,raw:result.meta.raw});
     const caption = $("filmstrip").querySelector(`[data-file-id="${CSS.escape(file.id)}"] small`);
     if (caption) caption.textContent = filmstripCaption(file);
@@ -895,7 +864,7 @@ const recipePreviews = mountRecipePreviews({
   scroll: $("filtersPanel"),
   request: api?.recipePreview && (job => api.recipePreview({...job,gpu:gpu.enabled})),
   canRender: () => !libraryOpen() && !!previewUrl && !busy && !before && $("playback").hidden
-    && !gpu.visible && !previewQueue.running && !previewQueue.pending,
+    && !previewQueue.running && !previewQueue.pending,
 });
 function syncRecipeContext() {
   const file = current();
@@ -912,17 +881,23 @@ function schedulePreview(draft = false, finalOnly = false) {
   if (!file || busy || libraryOpen()) return;
   const revision = ++previewRevision;
   const inputAt = performance.now();
-  const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt};
-  // Keep the last interactive frame visible until the decoded full preview
-  // replaces it. Never send the navigation draft after a slider release.
-  const editing = file.kind === "photo" && displayedDraft?.id === file.id;
-  if (finalOnly || (!draft && (gpu.visible || editing))) {
-    previewQueue.invalidate();
-    previewQueue.request({...job,draft:false,refinement:true});
+  const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt,gpu:gpu.enabled};
+  // Only navigation gets a reduced draft. A drag uses the same native settings,
+  // size and stage cache as its commit, even before the first photo has loaded.
+  if (file.kind === "photo" && (draft || finalOnly || displayedDraft?.id === file.id)) {
+    const reused = previewQueue.requestPhoto({...job,draft:false,interactive:draft,refinement:!draft});
+    if (reused && !draft && !previewQueue.running && !previewQueue.pending) {
+      if (displayedDraft?.id === file.id) {
+        displayedDraft.revision = revision;
+        updateThumbnail(file, displayedDraft.image);
+        navigation.plan(state.files, file, direction);
+      }
+      recipePreviews.wake();
+      filmstripPreviews.wake();
+    }
     return;
   }
-  // Submit immediately: waiting for the user to pause starves continuous drags.
-  previewQueue.request({...job,draft:true,editing});
+  previewQueue.request({...job,draft:true});
   function refine() {
     if (revision !== previewRevision || file.id !== state.activeId || busy || libraryOpen()) return;
     // A slow open must not displace the latest pending interactive draft.
