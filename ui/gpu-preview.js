@@ -82,58 +82,114 @@ export function createRenderer(canvas) {
 
 export function mountGpuPreview($, recover) {
   const toggle = $("gpuEnabled"), status = $("gpuStatus");
-  const canvas = document.createElement("canvas");
-  canvas.hidden = true;
-  canvas.setAttribute("aria-hidden","true");
-  canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none";
-  $("imageWrap").append(canvas);
-  let render, failed = false, timer, frame;
+  function overlay() {
+    const layer = document.createElement("canvas");
+    layer.hidden = true;
+    layer.setAttribute("aria-hidden","true");
+    layer.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none";
+    $("imageWrap").append(layer);
+    return layer;
+  }
+  const canvas = overlay(), cpu = overlay();
+  let render, failed = false, frame, epoch = 0;
+  let worker, source, pending, running = false, cpuFailed = false;
   try { toggle.checked = localStorage.getItem("filmlab.gpu") !== "off"; } catch {}
   function describe() {
-    status.textContent = failed ? "CPU · Aceleración gráfica no disponible en esta sesión."
-      : !toggle.checked ? "CPU · Revelado nativo durante el arrastre."
-      : (render ? "GPU · WebGL 2" : "Automático") + " · Vista aproximada al mover Luz y Saturación. Se recalcula al soltar.";
+    const backend = toggle.checked ? (render ? "GPU · WebGL 2" : "Automático")
+      : cpuFailed ? "CPU · Motor nativo" : "CPU · Vista rápida";
+    status.textContent = backend + (failed ? " · GPU no disponible" : "") +
+      ". Luz y Saturación se confirman al soltar.";
   }
   describe();
   function stop() {
-    clearTimeout(timer);
+    epoch++;
+    pending = null;
     cancelAnimationFrame(frame);
-    canvas.hidden = true;
+    canvas.hidden = cpu.hidden = true;
   }
-  function fallback(force = false) {
-    const visible = !canvas.hidden;
-    stop();
+  function disableGPU() {
     failed = true;
     toggle.disabled = true;
     toggle.checked = false;
     describe();
-    if (visible || force === true) recover();
   }
-  canvas.addEventListener("webglcontextlost",fallback);
+  function disableCPU() {
+    worker?.terminate();
+    worker = source = pending = null;
+    running = false;
+    cpuFailed = true;
+    describe();
+    recover();
+  }
+  // One frame in flight, one replaceable intent. Upload the photo only once.
+  async function pump() {
+    if (running || !pending) return;
+    running = true;
+    const job = pending;
+    pending = null;
+    try {
+      if (!worker) {
+        worker = new Worker(new URL("./cpu-preview-worker.js", import.meta.url));
+        worker.onerror = disableCPU;
+        worker.onmessage = ({data}) => {
+          running = false;
+          const bitmap = data.bitmap;
+          if (data.epoch === epoch) {
+            if (cpu.width !== bitmap.width || cpu.height !== bitmap.height) {
+              cpu.width = bitmap.width;
+              cpu.height = bitmap.height;
+            }
+            cpu.getContext("2d").drawImage(bitmap,0,0);
+            cpu.hidden = false;
+            canvas.hidden = true;
+          }
+          bitmap.close();
+          void pump();
+        };
+      }
+      const image = source === job.image ? null : await createImageBitmap(job.image);
+      if (job.epoch !== epoch) {
+        image?.close();
+        running = false;
+        return void pump();
+      }
+      worker.postMessage({...job, image}, image ? [image] : []);
+      source = job.image;
+    } catch { disableCPU(); }
+  }
+  canvas.addEventListener("webglcontextlost", () => {
+    disableGPU();
+    if (!canvas.hidden) { stop(); recover(); }
+  });
   toggle.onchange = () => {
     try { localStorage.setItem("filmlab.gpu",toggle.checked ? "on" : "off"); } catch {}
-    if (!canvas.hidden) { stop(); recover(); }
     describe();
   };
   return {
     stop,
-    get visible() { return !canvas.hidden; },
+    get visible() { return !canvas.hidden || !cpu.hidden; },
     drag(image,key,change) {
-      if (failed || !toggle.checked || !keys.includes(key) || !Number.isFinite(change)) return false;
-      try {
-        if (!render) { render = createRenderer(canvas); describe(); }
-      } catch { fallback(); return false; }
-      clearTimeout(timer);
+      if (!keys.includes(key) || !Number.isFinite(change)) return false;
+      if (toggle.checked && !render) {
+        try { render = createRenderer(canvas); describe(); }
+        catch { disableGPU(); }
+      }
+      if (!toggle.checked && cpuFailed) return false;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        try {
-          render(image,key,change);
-          canvas.hidden = false;
-        } catch { fallback(true); }
+        if (toggle.checked) {
+          try {
+            render(image,key,change);
+            canvas.hidden = false;
+            cpu.hidden = true;
+            return;
+          } catch { disableGPU(); }
+        }
+        if (cpuFailed) return recover();
+        pending = { image, key, change, epoch };
+        void pump();
       });
-      timer = setTimeout(recover,160);
       return true;
     },
-    settle() { clearTimeout(timer); cancelAnimationFrame(frame); },
   };
 }

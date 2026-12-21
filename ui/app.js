@@ -42,7 +42,7 @@ const $ = (id) => document.getElementById(id),
   api = window.filmLab;
 mountScopes($);
 let displayedDraft = null;
-const gpu = mountGpuPreview($, () => schedulePreview(true));
+const gpu = mountGpuPreview($, () => schedulePreview());
 const state = { name: "Sin título", files: [], activeId: null };
 const thumbnails = new WeakMap();
 const thumbnailCanvas = document.createElement("canvas");
@@ -268,13 +268,13 @@ function stopPlayback() {
     $("preview").hidden = false;
   }
 }
-function edited({ render = true } = {}) {
+function edited({ render = true, finalOnly = false } = {}) {
   stopPlayback();
   originalUrl = null;
   saveSoon();
   updateButtons();
   drawRecipes();
-  if (render) schedulePreview();
+  if (render) schedulePreview(false, finalOnly);
 }
 function updateButtons() {
   library.refresh();
@@ -480,15 +480,20 @@ function slider(def, scope = "") {
   const track=colorTrack(key);if(track){input.style.background=track;input.classList.add("color-track");}
   el.append(row, input);
   const start = () => {
-    if (!gesture && current())
+    if (!gesture && current()) {
+      const sameFile = displayedDraft?.id === current().id;
+      const exact = sameFile && displayedDraft.revision === previewRevision;
+      const repeat = sameFile && displayedDraft.pendingKey === key &&
+        displayedDraft.pendingRevision === previewRevision;
       gesture = {
         id: current().id,
         // Freeze the last exact image for the entire gesture. Never accumulate
         // shader changes or sample the previous photo during rapid navigation.
-        base: displayedDraft?.id === current().id && displayedDraft.revision === previewRevision
-          ? displayedDraft.image : null,
+        base: exact || repeat ? displayedDraft.image : null,
+        origin: repeat ? displayedDraft.origin : settingValue(current().settings, key),
         before: structuredClone(current().settings),
       };
+    }
   };
   input.onpointerdown = start;
   input.onkeydown = (e) => {
@@ -508,7 +513,8 @@ function slider(def, scope = "") {
     if (gesture?.base && gesture.id === f.id && f.kind === "photo" &&
         tab === "edit" && !before && !libraryOpen() && !$("preview").hidden &&
         $("playback").hidden && $("detailInspector").hidden &&
-        gpu.drag(gesture.base, key, Number(input.value) - settingValue(gesture.before,key))) {
+        gpu.drag(gesture.base, key, Number(input.value) - gesture.origin)) {
+      gesture.interactive = true;
       clearTimeout(renderTimer);
       navigation.cancel();
       recipePreviews.pause();
@@ -521,9 +527,14 @@ function slider(def, scope = "") {
   const finish = () => {
     const f = current();
     if (gesture && gesture.id === f?.id) {
-      commitEdit(f, gesture.before);
+      const { interactive, origin, base } = gesture;
+      const changed = commitEdit(f, gesture.before);
       gesture = null;
-      edited();
+      if (!changed && !interactive && displayedDraft?.revision === previewRevision) return;
+      edited({ finalOnly: f.kind === "photo" });
+      if (interactive && base === displayedDraft?.image) {
+        Object.assign(displayedDraft, { pendingKey:key, pendingRevision:previewRevision, origin });
+      }
     }
   };
   input.onchange = finish;
@@ -828,6 +839,14 @@ const previewQueue = new PreviewQueue({
     await image.decode();
     if (!isCurrent() || job.id !== state.activeId || busy ||
         (gpu.visible && job.revision !== previewRevision)) return false;
+    if (gpu.visible && !before) {
+      // Keep the overlay until the actual DOM image (not just the preloader)
+      // is ready to paint. A new gesture or photo may invalidate this await.
+      $("preview").src = result.url;
+      try { await $("preview").decode(); }
+      catch (error) { if (isCurrent() && !before) throw error; }
+      if (!isCurrent() || job.id !== state.activeId || busy || job.revision !== previewRevision) return false;
+    }
     gpu.stop();
     displayedDraft = { id: job.id, revision: job.revision, image };
     provisional.hidden = true;
@@ -838,7 +857,8 @@ const previewQueue = new PreviewQueue({
     previewAspect??=image.naturalWidth/image.naturalHeight;
     fitPreview();
     previewUrl = result.url;
-    $("preview").src = before && originalUrl ? originalUrl : result.url;
+    const target = before && originalUrl ? originalUrl : result.url;
+    if ($("preview").src !== target) $("preview").src = target;
     $("preview").hidden = false;
     $("emptyState").hidden = true;
     $("renderTime").textContent = "";
@@ -882,8 +902,7 @@ function syncRecipeContext() {
     ? { id: file.id, file, time: 0 }
     : null);
 }
-function schedulePreview(draft = false) {
-  gpu.settle();
+function schedulePreview(draft = false, finalOnly = false) {
   navigation.cancel();
   detailInspector.update();
   recipePreviews.pause();
@@ -893,6 +912,13 @@ function schedulePreview(draft = false) {
   const revision = ++previewRevision;
   const inputAt = performance.now();
   const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt};
+  // Keep the last interactive frame visible until the decoded full preview
+  // replaces it. Never send the navigation draft after a slider release.
+  if (finalOnly || (!draft && gpu.visible)) {
+    previewQueue.invalidate();
+    previewQueue.request({...job,draft:false,refinement:true});
+    return;
+  }
   // Submit immediately: waiting for the user to pause starves continuous drags.
   previewQueue.request({...job,draft:true});
   function refine() {
