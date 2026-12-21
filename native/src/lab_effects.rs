@@ -283,7 +283,7 @@ fn segment_distance(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
     let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0., 1.);
     (x - a[0] - dx * t).hypot(y - a[1] - dy * t)
 }
-fn path_blur(original: &[f32], out: &mut [f32], w: usize, h: usize, paths: &[Curve]) {
+fn path_blur(original: &[f32], out: &mut [f32], w: usize, h: usize, paths: &[Curve], gpu: bool) {
     let long = w.max(h) as f32;
     let prepared = paths
         .iter()
@@ -322,6 +322,18 @@ fn path_blur(original: &[f32], out: &mut [f32], w: usize, h: usize, paths: &[Cur
             (line, offsets, p.influence as f32 / 100. * long * 0.6)
         })
         .collect::<Vec<_>>();
+    if gpu && !prepared.is_empty() {
+        let mut table = Vec::with_capacity(115 * prepared.len());
+        for (line, offsets, radius) in &prepared {
+            table.extend_from_slice(line.as_flattened());
+            table.push(*radius);
+            table.extend_from_slice(offsets.as_flattened());
+        }
+        if let Some(result) = crate::photo_gpu::effect(original, w, h, lightcraft_gpu::PhotoEffect::Blur(&table, prepared.len())) {
+            out.copy_from_slice(&result);
+            return;
+        }
+    }
     let workers = if w * h > 100_000 {
         std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
     } else {
@@ -414,12 +426,16 @@ fn paint_protection(w: usize, h: usize, strokes: &[Stroke]) -> Vec<f32> {
     mask
 }
 pub fn apply(d: &mut DeepImage, s: &Effects) {
+    apply_with_backend(d, s, false);
+}
+
+pub fn apply_with_backend(d: &mut DeepImage, s: &Effects, gpu: bool) {
     if !s.enabled || d.width == 0 || d.height == 0 {
         return;
     }
     if s.stack {
         for layer in &s.layers {
-            apply(d, layer);
+            apply_with_backend(d, layer, gpu);
         }
         return;
     }
@@ -443,7 +459,11 @@ pub fn apply(d: &mut DeepImage, s: &Effects) {
     let center = [(p[0][0] + p[1][0]) / 2., (p[0][1] + p[1][1]) / 2.];
     let distance = s.distance as f32 / 100. * long * 0.15;
     let mut blurred = if s.mode == "tiltShift" {
-        soft_blur(&original, w, h, (distance / 3.).round() as usize)
+        let r = (distance / 3.).round() as usize;
+        let accelerated = if gpu && r > 0 {
+            crate::photo_gpu::effect(&original, w, h, lightcraft_gpu::PhotoEffect::Tilt(r))
+        } else { None };
+        accelerated.unwrap_or_else(|| soft_blur(&original, w, h, r))
     } else {
         vec![0.; v.len()]
     };
@@ -457,7 +477,7 @@ pub fn apply(d: &mut DeepImage, s: &Effects) {
         } else {
             s.paths.clone()
         };
-        path_blur(&original, &mut blurred, w, h, &paths);
+        path_blur(&original, &mut blurred, w, h, &paths, gpu);
     } else if s.mode == "motion" {
         let offsets = (0..48)
             .map(|k| {
@@ -465,17 +485,24 @@ pub fn apply(d: &mut DeepImage, s: &Effects) {
                 [nx * distance * t, ny * distance * t]
             })
             .collect::<Vec<_>>();
-        for y in 0..h {
-            for x in 0..w {
-                let mut sum = [0.; 3];
-                for o in &offsets {
-                    let rgb = sample(&original, w, h, x as f32 + o[0], y as f32 + o[1]);
-                    for c in 0..3 {
-                        sum[c] += rgb[c];
+        let accelerated = if gpu {
+            crate::photo_gpu::effect(&original, w, h, lightcraft_gpu::PhotoEffect::Blur(offsets.as_flattened(), 0))
+        } else { None };
+        if let Some(result) = accelerated {
+            blurred = result;
+        } else {
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = [0.; 3];
+                    for o in &offsets {
+                        let rgb = sample(&original, w, h, x as f32 + o[0], y as f32 + o[1]);
+                        for c in 0..3 {
+                            sum[c] += rgb[c];
+                        }
                     }
-                }
-                for c in 0..3 {
-                    blurred[(y * w + x) * 3 + c] = sum[c] / 48.;
+                    for c in 0..3 {
+                        blurred[(y * w + x) * 3 + c] = sum[c] / 48.;
+                    }
                 }
             }
         }

@@ -35,7 +35,7 @@ export function mountDetailInspector({ $, current, api, time, isBusy, available,
     running = true;
     $("detailState").textContent = "Actualizando…";
     try {
-      const next = await api.detailPreview(job.request);
+      const next = await api.detailPreview({...job.request,gpu:$("gpuEnabled")?.checked === true});
       if (open && job.epoch === epoch && current()?.id === job.request.id) {
         result = next;
         image.style.width = next.width / job.ratio + "px";

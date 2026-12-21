@@ -26,6 +26,14 @@ for (const [repo, revision] of Object.entries(revisions)) {
   console.log(`${repo}: fuentes disponibles (${revision})`);
 }
 const lightcraft = path.join(root, "vendor", "lightcraft");
+const gpuPatch = path.join(root, "third-party", "patches", "lightcraft-photo-gpu.patch");
+if (git(["-C", lightcraft, "apply", "--reverse", "--check", gpuPatch], true).status !== 0) {
+  if (git(["-C", lightcraft, "apply", "--check", gpuPatch], true).status !== 0 ||
+      git(["-C", lightcraft, "apply", gpuPatch]).status !== 0) {
+    console.error("No se pudo instalar el procesamiento GPU de FilmLab.");
+    process.exit(1);
+  }
+}
 const photoDetailPatch = path.join(root, "third-party", "patches", "lightcraft-photo-detail.patch");
 // This extension supersedes lines from the radius patch. Checking each older
 // patch in reverse against the final sources would falsely report a conflict.

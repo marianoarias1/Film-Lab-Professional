@@ -1,0 +1,470 @@
+diff --git a/crates/gpu/src/ctx.rs b/crates/gpu/src/ctx.rs
+index fb000c0..b8cab2f 100644
+--- a/crates/gpu/src/ctx.rs
++++ b/crates/gpu/src/ctx.rs
+@@ -43,6 +43,7 @@ const MODULES: &[Module] = &[
+         src: include_str!("wgsl/map.wgsl"),
+         bindings: &[("a", false, "f32"), ("b", false, "f32"), ("c", false, "f32"), ("dst", true, "f32")],
+         entries: &[
++            "fl_blur", "fl_glow", "fl_box",
+             "log_lum_k",
+             "dark_k",
+             "guided_pre",
+diff --git a/crates/gpu/src/lib.rs b/crates/gpu/src/lib.rs
+index b040996..1130362 100644
+--- a/crates/gpu/src/lib.rs
++++ b/crates/gpu/src/lib.rs
+@@ -458,12 +458,28 @@ pub fn try_render(
+     req: &RenderRequest,
+     stages: Option<&StageCache>,
+ ) -> Result<Rendered, Fallback> {
++    try_render_inner(src, info, s, req, stages, None)
++}
++
++/// Linear FilmLab output. Skip the unused display image and histogram for export.
++pub fn photo_linear(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest,
++    stages: &StageCache, leak: [f32; 5]) -> Option<lightcraft_pipeline::DeepImage> {
++    try_render_inner(src, info, s, req, Some(stages), Some(leak)).ok()?.deep
++}
++
++fn try_render_inner(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest,
++    stages: Option<&StageCache>, leak: Option<[f32; 5]>) -> Result<Rendered, Fallback> {
+     #[cfg(not(target_arch = "wasm32"))]
+     {
+         // sections switched off with their eye render as if at their defaults (issue #316)
+         let effective = s.effective();
+         let s: &DevelopSettings = &effective;
+-        if !enabled() || !handles(req.depth, req.proof.is_some(), req.overlay) {
++        // FilmLab's linear output is defined for unproofed SDR photos.
++        let linear_photo = req.depth == lightcraft_pipeline::OutputDepth::F32Linear
++            && req.space == lightcraft_pipeline::OutputSpace::Srgb && s.detail.process_version == 2
++            && req.proof.is_none() && req.display.is_none()
++            && req.overlay == lightcraft_pipeline::Overlay::None;
++        if !enabled() || (!linear_photo && !handles(req.depth, req.proof.is_some(), req.overlay)) {
+             return Err(Fallback::NotTried);
+         }
+         let s = &*lightcraft_pipeline::settings_for(s, req);
+@@ -478,7 +494,7 @@ pub fn try_render(
+         let (r, scoped) = {
+             let _scope = ctx::RenderScope::new(gpu);
+             let errors = ctx::ErrorScopes::push(gpu);
+-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render::render(gpu, src, info, s, req, ext.as_deref(), fault)));
++            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render::render(gpu, src, info, s, req, ext.as_deref(), fault, leak)));
+             (r, errors.pop())
+         };
+         // An error the device raised explains the readback failures that follow it; a buffer
+@@ -553,3 +569,66 @@ mod tests {
+         assert!(!super::handles(OutputDepth::U8, false, Overlay::HdrRange));
+     }
+ }
++
++#[cfg(not(target_arch = "wasm32"))]
++pub enum PhotoEffect<'a> {
++    Blur(&'a [f32], usize),
++    Tilt(usize),
++    Glow(&'a Rgb32f, Option<&'a [f32]>, [f32;3], bool),
++}
++
++/// Separate fallible passes. Never alter the caller's source on device failure.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn photo_effect(rgb: &[f32], w: usize, h: usize, effect: PhotoEffect<'_>) -> Option<Vec<f32>> {
++    if !enabled() { return None; }
++    let _work = exit::enter()?;
++    let gpu = device()?;
++    let n = w*h;
++    if n == 0 || rgb.len() != 3*n || !gpu.fits(n*4) { return None; }
++    let _ = ctx::take_failure();
++    let _scope = ctx::RenderScope::new(gpu);
++    let errors = ctx::ErrorScopes::push(gpu);
++    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        let mut cx = render::Cx::new(gpu);
++        let src = gpu.upload(rgb);
++        let out = cx.zeroed(n*4);
++        match effect {
++            PhotoEffect::Blur(values, paths) => {
++                if paths > 8 || values.len() != if paths == 0 {96} else {paths*115} {return None;}
++                let table = gpu.upload(values);
++                // Bound the duration of a 48-tap dispatch on large exports.
++                for offset in (0..n).step_by(262144) {
++                    let count=(n-offset).min(262144);
++                    cx.run("fl_blur", &[n as u32,w as u32,h as u32,paths as u32,offset as u32],
++                        &[Some(&src),Some(&table),None,Some(&out)],ctx::groups1(count));
++                    cx.flush();
++                }
++            }
++            PhotoEffect::Tilt(radius) => {
++                let tmp=cx.zeroed(n*4);
++                for pass in 0..3 {
++                    let input=if pass==0 {&src} else {&out};
++                    cx.run("fl_box",&[h as u32,w as u32,1,w as u32,radius as u32,if pass==0 {3} else {4}],
++                        &[Some(input),None,None,Some(&tmp)],ctx::groups1(h));
++                    cx.run("fl_box",&[w as u32,1,w as u32,h as u32,radius as u32,4],
++                        &[Some(&tmp),None,None,Some(&out)],ctx::groups1(w));
++                }
++            }
++            PhotoEffect::Glow(halo, mask, gain, directional) => {
++                let light = gpu.upload(halo.data.as_flattened());
++                let coverage = mask.map(|m|gpu.upload(m));
++                let [r,g,b] = gain.map(f32::to_bits);
++                cx.run("fl_glow",&[n as u32,halo.width as u32,halo.height as u32,w as u32,h as u32,r,g,b,directional as u32,mask.is_some() as u32],
++                    &[Some(&light),Some(&src),coverage.as_ref(),Some(&out)],ctx::groups1(n));
++            }
++        }
++        Some(cx.read::<f32>(&out,4*n))
++    }));
++    let error = errors.pop();
++    if ctx::take_failure().is_some() || error.is_some() {return None;}
++    let mut data = result.ok()??;
++    if data.len()!=4*n || data.chunks_exact(4).any(|p|p[3]!=1. || !p[..3].iter().all(|x|x.is_finite())) {return None;}
++    for i in 0..n {data.copy_within(i*4..i*4+3,i*3);}
++    data.truncate(3*n);
++    Some(data)
++}
+diff --git a/crates/gpu/src/params.rs b/crates/gpu/src/params.rs
+index 7f94054..9f03d78 100644
+--- a/crates/gpu/src/params.rs
++++ b/crates/gpu/src/params.rs
+@@ -75,6 +75,9 @@ const FIELDS: &[(&str, usize)] = &[
+     ("OUT_GAMMA", 1),
+     // first row of a band dispatch (the kernel runs over rows Y0.., see `render`)
+     ("Y0", 1),
++    ("FL_LINEAR", 1),
++    ("FL_BAND", 1),
++    ("FL_LEAK", 5),
+ ];
+ 
+ /// `(name, index)` of every field (for the WGSL constants).
+diff --git a/crates/gpu/src/render.rs b/crates/gpu/src/render.rs
+index b747e0d..eab4a88 100644
+--- a/crates/gpu/src/render.rs
++++ b/crates/gpu/src/render.rs
+@@ -585,6 +585,7 @@ pub fn render(
+     req: &RenderRequest,
+     stages: Option<&GpuStages>,
+     fault: Option<crate::Fault>,
++    leak: Option<[f32; 5]>,
+ ) -> Option<Rendered> {
+     let mut t = profiling().then(std::time::Instant::now);
+     // Each stage is submitted on its own; under `LIGHTCRAFT_PROFILE` also waited for, so the
+@@ -604,6 +605,11 @@ pub fn render(
+         Some(crate::Fault::Limit(bytes)) => Some(crate::ctx::LimitOverride::new(bytes)),
+         _ => None,
+     };
++    let linear_output = req.depth == lightcraft_pipeline::OutputDepth::F32Linear;
++    if linear_output && (!gpu.fits(n * 4) || plan.keep.is_some()) {
++        fail(FailKind::Limit, "linear photo exceeds adapter limits or requires a crop".into());
++        return None;
++    }
+     if !gpu.fits(n * 3) {
+         fail(
+             FailKind::Limit,
+@@ -678,10 +684,30 @@ pub fn render(
+         dark: prep.dark.is_some(),
+         chroma: masks.is_some() && prep.chroma.is_some(),
+     };
+-    let (p, aux) = finish_block(&fp, &terms, &present);
++    let (mut p, mut aux) = finish_block(&fp, &terms, &present);
++    if linear_output {
++        p[crate::params::index("FL_LINEAR")?] = 1;
++        if let Some(values) = leak {
++            let offset = crate::params::index("FL_LEAK")?;
++            p[offset..offset+5].copy_from_slice(&values.map(f32::to_bits));
++        }
++        // Reuse the process-V2 edge protection, including local positive sharpening.
++        if s.detail.sharpen_amount > 0. || s.masks.iter().any(|m| m.visible && m.adjust.sharpness > 0.) {
++            if !gpu.fits(aux.len() + n) {
++                fail(FailKind::Limit, "detail plane exceeds adapter limits".into());
++                return None;
++            }
++            let log = cx.read_plane(&prep.log_l, w, h);
++            let radius = if s.detail.sharpen_radius > 0. { s.detail.sharpen_radius as f32 } else { 0.9 };
++            let band = lightcraft_pipeline::photo_detail::sharpen_band(
++                &log, (radius * plan.detail_scale).max(0.01), (s.detail.sharpen_masking / 100.) as f32);
++            p[crate::params::index("FL_BAND")?] = aux.len() as u32;
++            aux.extend_from_slice(&band.data);
++        }
++    }
+     let aux = gpu.upload(&aux);
+     // cleared, so that work which never ran cannot pass for an image (see the check below)
+-    let out = cx.zeroed(n);
++    let out = cx.zeroed(if linear_output { n * 4 } else { n });
+     if fault == Some(crate::Fault::Validation) {
+         // a dispatch the device rejects (too many workgroups)
+         cx.run("box_h", &[0; 5], &[Some(&aux), Some(&out)], [gpu.device.limits().max_compute_workgroups_per_dimension + 1, 1, 1]);
+@@ -738,8 +764,34 @@ pub fn render(
+     } else {
+         None
+     };
+-    let data: Vec<[u8; 4]> = cx.read(&out, n);
+-    let image = Rgba8 { width: w, height: h, data };
++    let deep = if linear_output {
++        let mut data: Vec<f32> = cx.read(&out, n * 4);
++        if data.len() != n * 4 || data.chunks_exact(4).any(|p| p[3] != 1.0 ||
++            p[..3].iter().any(|v| !v.is_finite() || !(0.0..=1.00001).contains(v))) {
++            fail(FailKind::Fatal, "invalid or incomplete linear GPU image".into());
++            return None;
++        }
++        // Compact RGBA in place, retaining the original float precision.
++        for i in 0..n { data.copy_within(4*i..4*i+3, 3*i); }
++        data.truncate(3*n);
++        Some(lightcraft_pipeline::DeepImage { width:w, height:h, space:req.space,
++            samples:lightcraft_pipeline::DeepSamples::F32(data) })
++    } else { None };
++    if leak.is_some() {
++        if crate::ctx::failed() { return None; }
++        if let Some(lightcraft_pipeline::DeepSamples::F32(data)) = deep.as_ref().map(|d| &d.samples) {
++            if n >= 4096 && data.iter().all(|x| *x == 0.) {
++                fail(FailKind::Blank, "blank linear GPU output".into());
++                return None;
++            }
++        }
++        let image = Rgba8::new(0, 0);
++        return Some(Rendered { histogram: Histogram::of_srgb8(&image), image, deep });
++    }
++    let image = match &deep {
++        Some(photo) => photo.to_rgba8(),
++        None => Rgba8 { width: w, height: h, data: cx.read(&out, n) },
++    };
+     lap("finish + readback", &mut t, &mut cx);
+     if crate::ctx::failed() {
+         return None;
+@@ -778,7 +830,7 @@ pub fn render(
+     if let Some(k) = plan.keep {
+         image = image.crop(k.x, k.y, k.w, k.h);
+     }
+-    Some(Rendered { image, histogram, deep: None })
++    Some(Rendered { image, histogram, deep })
+ }
+ 
+ /// Pixels whose alpha is not 255 (cheap: no early exit, so it vectorizes).
+@@ -823,6 +875,12 @@ fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>) -> Buf {
+     let (w, h) = (plan.w, plan.h);
+     let n = w * h;
+     let (lum, col) = local::nr_params(&plan.settings, plan.detail_scale);
++    if plan.settings.detail.process_version == 2 && (lum.is_some() || col.is_some()) {
++        // V2 noise reduction is multiscale. Do not silently substitute the V1 kernel.
++        let mut host = cx.read_rgb(&img, w, h);
++        local::denoise(&mut host, &plan.settings, plan.detail_scale);
++        return cx.gpu.upload(rgb_words(&host));
++    }
+     let mut img = img;
+     if let Some(nr) = lum {
+         let l = cx.gpu.buffer(n);
+diff --git a/crates/gpu/src/wgsl/finish.wgsl b/crates/gpu/src/wgsl/finish.wgsl
+index d51308e..ebb62f1 100644
+--- a/crates/gpu/src/wgsl/finish.wgsl
++++ b/crates/gpu/src/wgsl/finish.wgsl
+@@ -3,6 +3,27 @@
+ // blurred chromaticity when HAS_CHROMA), aux
+ // (tone LUT | chroma curve | sRGB LUT | curve LUTs | mask terms), out (packed RGBA8).
+ 
++// FilmLab photo process V2, paired with pipeline/finish.rs.
++fn fl_softplus(v: f32) -> f32 {
++    return max(v, 0.0) + log2(1.0 + exp2(-abs(v)));
++}
++
++fn fl_gamut(rgb: vec3<f32>, work: vec3<f32>, om: array<vec3<f32>,3>) -> vec3<f32> {
++    if (all(rgb >= vec3<f32>(0.0)) && all(rgb <= vec3<f32>(1.0))) { return rgb; }
++    let lab = oklab(work);
++    let l = clamp(lab.x, 0.0, 1.0);
++    if (l <= 0.000001 || l >= 0.999999) { return vec3<f32>(round(l)); }
++    var lo = 0.0;
++    var hi = 1.0;
++    for (var k = 0u; k < 14u; k++) {
++        let mid = (lo + hi) * 0.5;
++        let c = mul3(om, oklab_inv(vec3<f32>(l, lab.yz * mid)));
++        if (all(c >= vec3<f32>(0.0)) && all(c <= vec3<f32>(1.0))) { lo = mid; }
++        else { hi = mid; }
++    }
++    return clamp(mul3(om, oklab_inv(vec3<f32>(l, lab.yz * lo))), vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
+ fn tone_apply(y: f32) -> f32 {
+     if (y <= 0.0) {
+         return 0.0;
+@@ -354,12 +375,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+     let shift = l1 - l0;
+     let base = base_p[i] + ev + shift;
+     var delta = 0.0;
++    let fl = pu(F_FL_LINEAR) != 0u;
+     let hh = pf(F_HL) + lt[4];
+     let ss = pf(F_SH) + lt[5];
+     if (hh != 0.0 || ss != 0.0) {
+         let ws = 1.0 - sstep(-4.8, 0.3, base);
+         let wh = sstep(-1.0, 2.8, base);
+-        delta += ss * 1.7 * ws * sqrt(ws) + hh * 1.7 * wh;
++        if (fl) {
++            delta += 0.65 * (clamp(hh,-1.0,1.0) * fl_softplus(base - 0.5)
++                + clamp(ss,-1.0,1.0) * fl_softplus(-base - 1.0));
++        } else { delta += ss * 1.7 * ws * sqrt(ws) + hh * 1.7 * wh; }
+     }
+     if (lt[6] != 0.0) {
+         delta += lt[6] * 0.8 * sstep(0.5, 3.0, l1);
+@@ -378,7 +403,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+         delta += cl * 0.85 * det * (0.35 + 0.65 * mid);
+     }
+     let tx = pf(F_TEX) + lt[8];
+-    let sp = lt[13] * 0.6 + pf(F_SHARPEN);
++    var sp = lt[13] * 0.6 + pf(F_SHARPEN);
++    if (pu(F_FL_BAND) != 0u) {
++        sp = min(lt[13],0.0) * 0.6;
++        delta += clamp(pf(F_SHARPEN) + max(lt[13],0.0)*0.6,0.0,1.0)*1.3*aux[pu(F_FL_BAND)+i];
++    }
+     if ((tx != 0.0 || sp != 0.0) && pu(F_HAS_TEX) != 0u) {
+         let det = l_pre - tex[i];
+         let tame = 1.0 - 0.6 * sstep(0.4, 1.6, abs(det));
+@@ -418,7 +447,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+         d = vec3<f32>(o) + (d - vec3<f32>(o)) * k;
+     }
+     let mx = max(d.x, max(d.y, d.z));
+-    if (mx > 1.0) {
++    if (mx > 1.0 && !fl) {
+         let t = clamp((mx - 1.0) / max(mx - o, 1e-6), 0.0, 1.0);
+         d = d + (o - d) * t;
+     }
+@@ -484,7 +513,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+             tg = min(tg, (1.0 - yy) / max(cc - yy, 1e-9));
+         }
+     }
+-    if (tg < 1.0) {
++    if (fl) { r = fl_gamut(r,d,om); } else if (tg < 1.0) {
+         r = yy + (r - yy) * tg;
+     }
+ 
+@@ -512,6 +541,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+         let k = pf(F_GRAIN_AMT) * g * (0.35 + 2.6 * lum * (1.0 - lum));
+         e = e + k;
+     }
++    if (fl) {
++        let v = clamp(e, vec3<f32>(0.0), vec3<f32>(1.0));
++        var rgb = select(v / 12.92, pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v > vec3<f32>(0.04045));
++        if (pf(F_FL_LEAK) > 0.0) {
++            let dx = f32(x)/f32(w) - pf(F_FL_LEAK+1u);
++            let dy = (f32(y)/f32(h) - pf(F_FL_LEAK+2u))*f32(h)/f32(w);
++            let size = pf(F_FL_LEAK+3u);
++            let t = (pf(F_FL_LEAK+4u)+100.0)/200.0;
++            let g = exp(-(dx*dx+dy*dy)/(size*size*0.25))*pf(F_FL_LEAK)*0.005;
++            rgb = min(vec3<f32>(1.0), rgb + vec3<f32>(0.3+0.7*t,0.33,1.0-0.9*t)*g);
++        }
++        out[i*4u] = bitcast<u32>(rgb.x);
++        out[i*4u+1u] = bitcast<u32>(rgb.y);
++        out[i*4u+2u] = bitcast<u32>(rgb.z);
++        out[i*4u+3u] = bitcast<u32>(1.0);
++        return;
++    }
+     e = vec3<f32>(out_encode(e.x), out_encode(e.y), out_encode(e.z));
+     out[i] = enc8(e.x) | (enc8(e.y) << 8u) | (enc8(e.z) << 16u) | (255u << 24u);
+ }
+diff --git a/crates/gpu/src/wgsl/map.wgsl b/crates/gpu/src/wgsl/map.wgsl
+index fc8eebe..0686cce 100644
+--- a/crates/gpu/src/wgsl/map.wgsl
++++ b/crates/gpu/src/wgsl/map.wgsl
+@@ -226,3 +226,108 @@ fn redeye_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
+     }
+     put_rgb(i, c);
+ }
++
++// FilmLab creative effects, in linear RGB. Alpha marks completed pixels.
++fn fl_write(i:u32, rgb:vec3<f32>) {
++    dst[4u*i] = rgb.x;
++    dst[4u*i+1u] = rgb.y;
++    dst[4u*i+2u] = rgb.z;
++    dst[4u*i+3u] = 1.0;
++}
++
++fn fl_pair(j:u32) -> vec2<f32> { return vec2<f32>(b[j],b[j+1u]); }
++
++fn fl_sample(pos:vec2<f32>, w:u32, h:u32) -> vec3<f32> {
++    let last = vec2<u32>(w-1u,h-1u);
++    let q = clamp(pos,vec2<f32>(0.0),vec2<f32>(last));
++    let lo = vec2<u32>(q);
++    let hi = min(last,lo+1u);
++    let f = fract(q);
++    return mix(mix(rgb_a(lo.y*w+lo.x),rgb_a(lo.y*w+hi.x),f.x),
++               mix(rgb_a(hi.y*w+lo.x),rgb_a(hi.y*w+hi.x),f.x),f.y);
++}
++
++@compute @workgroup_size(256)
++fn fl_blur(@builtin(global_invocation_id) g:vec3<u32>, @builtin(num_workgroups) nw:vec3<u32>) {
++    let i = lin_index(g,nw)+pu(4u);
++    if (i>=pu(0u)) {return;}
++    let w=pu(1u);
++    let pos=vec2<f32>(f32(i%w),f32(i/w));
++    let paths=pu(3u);
++    var weights:array<f32,8>;
++    var total=0.005;
++    for(var j=0u;j<paths;j++){
++        let base=j*115u;
++        var d2=1e30;
++        for(var n=0u;n<8u;n++){
++            let start=fl_pair(base+2u*n);
++            let v=fl_pair(base+2u*n+2u)-start;
++            let t=clamp(dot(pos-start,v)/max(dot(v,v),0.001),0.0,1.0);
++            let d=pos-start-v*t;
++            d2=min(d2,dot(d,d));
++        }
++        let radius=b[base+18u];
++        weights[j]=exp(-d2/max(1.0,radius*radius)*3.0);
++        total+=weights[j];
++    }
++    var sum=vec3<f32>(0.0);
++    for(var k=0u;k<48u;k++){
++        var offset=vec2<f32>(0.0);
++        if(paths==0u){offset=fl_pair(k*2u);}
++        for(var j=0u;j<paths;j++){
++            offset+=fl_pair(j*115u+19u+k*2u)*weights[j]/total;
++        }
++        sum+=fl_sample(pos+offset,w,pu(2u));
++    }
++    fl_write(i,sum/48.0);
++}
++
++@compute @workgroup_size(256)
++fn fl_glow(@builtin(global_invocation_id) g:vec3<u32>, @builtin(num_workgroups) nw:vec3<u32>) {
++    let i=lin_index(g,nw);
++    if(i>=pu(0u)){return;}
++    let w=pu(1u);
++    let h=pu(2u);
++    let pos=(vec2<f32>(f32(i%pu(3u)),f32(i/pu(3u)))+0.5)*vec2<f32>(f32(w),f32(h))/vec2<f32>(f32(pu(3u)),f32(pu(4u)))-0.5;
++    let base=vec3<f32>(b[3u*i],b[3u*i+1u],b[3u*i+2u]);
++    var alpha=1.0;
++    if(pu(9u)!=0u){
++        let last=vec2<u32>(w-1u,h-1u);
++        let q=clamp(pos,vec2<f32>(0.0),vec2<f32>(last));
++        let lo=vec2<u32>(q);
++        let hi=min(last,lo+1u);
++        let f=fract(q);
++        alpha=clamp(mix(mix(c[lo.y*w+lo.x],c[lo.y*w+hi.x],f.x),mix(c[hi.y*w+lo.x],c[hi.y*w+hi.x],f.x),f.y),0.0,1.0);
++    }
++    let gain=fl_sample(pos,w,h)*vec3<f32>(pf(5u),pf(6u),pf(7u))*alpha;
++    let headroom=1.0-clamp(base,vec3<f32>(0.0),vec3<f32>(1.0));
++    var result=base+gain*headroom;
++    if(pu(8u)!=0u){result=min(base+gain*sqrt(headroom),max(base,vec3<f32>(1.0)));}
++    fl_write(i,result);
++}
++
++// Sliding window, one invocation per row or column. First pass reads RGB.
++@compute @workgroup_size(256)
++fn fl_box(@builtin(global_invocation_id) g:vec3<u32>, @builtin(num_workgroups) nw:vec3<u32>) {
++    let line=lin_index(g,nw);
++    if(line>=pu(0u)){return;}
++    let start=line*pu(1u);
++    let stride=pu(2u);
++    let width=pu(3u);
++    let r=pu(4u);
++    let channels=pu(5u);
++    var left=0u;
++    var right=0u;
++    var sum=vec3<f32>(0.0);
++    for(var x=0u;x<width;x++){
++        for(;right<min(width,x+r+1u);right++){
++            let j=(start+right*stride)*channels;
++            sum+=vec3<f32>(a[j],a[j+1u],a[j+2u]);
++        }
++        for(;left+r<x;left++){
++            let j=(start+left*stride)*channels;
++            sum-=vec3<f32>(a[j],a[j+1u],a[j+2u]);
++        }
++        fl_write(start+x*stride,sum/f32(right-left));
++    }
++}

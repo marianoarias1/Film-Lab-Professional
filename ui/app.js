@@ -819,7 +819,7 @@ function activate(id) {
 }
 const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const previewQueue = new PreviewQueue({
-  render: job => api.preview(job),
+  render: job => api.preview({...job,gpu:gpu.enabled}),
   onBusy: active => {
     $("renderStatus").hidden = !active;
     if (!active) { recipePreviews.wake(); filmstripPreviews.wake(); }
@@ -847,10 +847,11 @@ const previewQueue = new PreviewQueue({
       catch (error) { if (isCurrent() && !before) throw error; }
       if (!isCurrent() || job.id !== state.activeId || busy || job.revision !== previewRevision) return false;
     }
-    gpu.stop();
+    if (!before && current().kind === "photo") gpu.present(image,result);
+    else gpu.stop();
     displayedDraft = { id: job.id, revision: job.revision, image };
     provisional.hidden = true;
-    if (job.draft && job.revision === previewRevision && current().kind === "photo")
+    if (job.draft && !job.editing && job.revision === previewRevision && current().kind === "photo")
       navigation.remember(current(), job.settings, image);
     if (job.refinement && job.revision === previewRevision)
       navigation.plan(state.files, current(), direction);
@@ -862,7 +863,7 @@ const previewQueue = new PreviewQueue({
     $("preview").hidden = false;
     $("emptyState").hidden = true;
     $("renderTime").textContent = "";
-    $("engineStatus").textContent = "CPU · float32 · preview reducida";
+    $("engineStatus").textContent = (result.photoBackend === "gpu" ? "GPU" : "CPU") + " · float32";
     const file = current();
     if (!job.draft || !thumbnails.has(file)) updateThumbnail(file, image);
     Object.assign(file, {width:result.meta.width,height:result.meta.height,duration:result.meta.duration,raw:result.meta.raw});
@@ -892,7 +893,7 @@ const previewQueue = new PreviewQueue({
 });
 const recipePreviews = mountRecipePreviews({
   scroll: $("filtersPanel"),
-  request: api?.recipePreview,
+  request: api?.recipePreview && (job => api.recipePreview({...job,gpu:gpu.enabled})),
   canRender: () => !libraryOpen() && !!previewUrl && !busy && !before && $("playback").hidden
     && !gpu.visible && !previewQueue.running && !previewQueue.pending,
 });
@@ -914,13 +915,14 @@ function schedulePreview(draft = false, finalOnly = false) {
   const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt};
   // Keep the last interactive frame visible until the decoded full preview
   // replaces it. Never send the navigation draft after a slider release.
-  if (finalOnly || (!draft && gpu.visible)) {
+  const editing = file.kind === "photo" && displayedDraft?.id === file.id;
+  if (finalOnly || (!draft && (gpu.visible || editing))) {
     previewQueue.invalidate();
     previewQueue.request({...job,draft:false,refinement:true});
     return;
   }
   // Submit immediately: waiting for the user to pause starves continuous drags.
-  previewQueue.request({...job,draft:true});
+  previewQueue.request({...job,draft:true,editing});
   function refine() {
     if (revision !== previewRevision || file.id !== state.activeId || busy || libraryOpen()) return;
     // A slow open must not displace the latest pending interactive draft.
@@ -1046,6 +1048,7 @@ $("before").onpointerdown = async (e) => {
   }
   try {
     const r = await api.preview({
+      gpu:gpu.enabled,
       id,
       settings: {},
       original: true,
@@ -1067,6 +1070,7 @@ function endBefore() {
   beforeToken++;
   $("before").textContent = "Antes / Después";
   if (previewUrl) $("preview").src = previewUrl;
+  if (current()?.kind === "photo" && displayedDraft?.id === state.activeId) gpu.present(displayedDraft.image);
 }
 $("before").onpointerup = endBefore;
 $("before").onpointercancel = endBefore;
@@ -1381,6 +1385,7 @@ async function doExport(files, proxy = false) {
   $("progressDialog").showModal();
   try {
     const result = await api.exportFiles({
+      gpu:gpu.enabled,
       ids: files.map(file => file.id),
       settings: Object.fromEntries(
         files.map((f) => [f.id, structuredClone(f.settings)]),

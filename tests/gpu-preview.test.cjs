@@ -39,3 +39,27 @@ test("upload the frozen preview once per source and use absolute gesture deltas"
   assert.throws(() => draw(image, "contrast", 5), /Contexto/);
   assert.throws(() => createRenderer({getContext:()=>null}), /WebGL/);
 });
+
+test("final frame stays on the same canvas without blocking background previews", async t => {
+  const {mountGpuPreview} = await moduleReady;
+  const layers = [], draws = [];
+  const elements = {gpuEnabled:{checked:true},gpuStatus:{},imageWrap:{append:layer=>layers.push(layer)}};
+  const old = global.document;
+  global.document = {createElement:()=>({
+    style:{}, setAttribute(){}, addEventListener(){},
+    getContext: type => type === "webgl2" ? null : {drawImage:image=>draws.push(image)},
+  })};
+  global.cancelAnimationFrame = () => {};
+  t.after(() => { global.document = old; delete global.cancelAnimationFrame; });
+  const view = mountGpuPreview(id=>elements[id],()=>{});
+  const image = {naturalWidth:1200,naturalHeight:1800};
+  view.present(image,{photoBackend:"gpu",adapter:"Test GPU"});
+  assert.equal(view.enabled,true); // WebGL failure must not disable native compute.
+  assert.match(elements.gpuStatus.textContent,/Test GPU/);
+  assert.equal(view.visible,false);
+  assert.equal(layers[1].hidden,false);
+  assert.equal(layers[1].height,1800);
+  assert.deepEqual(draws,[image]);
+  view.stop();
+  assert.ok(layers.every(layer=>layer.hidden));
+});
