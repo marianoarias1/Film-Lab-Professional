@@ -24,6 +24,15 @@ function chart(){
  const e=new Engine(process.env.FILMLAB_ENGINE||path.resolve('native/target/release/filmlab-professional-engine'+(process.platform==='win32'?'.exe':'')));
  try{
   await e.start();await e.request('open',{key:'v2',kind:'photo',path:source});
+  const streamOutput=path.join(out,'unused-'+Date.now()+'.png');
+  for(const gpu of [false,true]){
+   const frame=await e.request('preview',{key:'v2',settings:{contrast:91,exposure:-.7},gpu,
+    edge:384,streamBitmap:true,output:streamOutput});
+   assert.equal(frame.bitmap.toString('ascii',0,2),'BM');
+   assert.equal(frame.bitmap.length,54+frame.width*frame.height*4);
+   assert.equal(frame.bitmap.readInt32LE(22),-frame.height);
+   await assert.rejects(fs.stat(streamOutput),{code:'ENOENT'});
+  }
   const common={denoise:65,denoiseColor:85,sharpness:30,sharpenRadius:1.2,exposure:.2,highlights:-35,shadows:25,saturation:25};
   const preview=async(version,suffix,draft=false)=>{
    const output=path.join(out,'process-'+suffix+'.png');

@@ -214,6 +214,11 @@ app.whenReady().then(async () => {
     const file = mediaUrls.get(u.pathname.slice(1));
     if (u.hostname !== "media" || !file)
       return new Response("Not found", { status: 404 });
+    if (Buffer.isBuffer(file)) {
+      return new Response(file, {headers: {
+        "Content-Type":"image/bmp", "Access-Control-Allow-Origin":"null", "Cache-Control":"no-store",
+      }});
+    }
     const response = await net.fetch(pathToFileURL(file).href, { headers: req.headers });
     const headers = new Headers(response.headers);
     // The sandboxed file:// editor has an opaque origin. Only tokenized media
@@ -356,17 +361,22 @@ app.whenReady().then(async () => {
       const edge = draft ? 640 : f.kind === "photo" ? 1800 : 1500;
       const settings = m.original ? {} : m.settings;
       const result = await engine.request("preview",{
+        streamBitmap:f.kind === "photo" && !draft && !m.original,
         key:f.id,settings,time:m.time || 0,edge,draft,gpu:m.gpu === true,output,
       });
       const traceId = previewMetrics.add({fileName:f.name,kind:f.kind,quality:draft?"draft":"refined",original:!!m.original,
         timeSeconds:m.time || 0,edge,settings:structuredClone(settings),queueWaitMs:started-arrived,openMs,
         serviceMs:performance.now()-started,native:result.previewDiagnostics});
-      const token = mediaUrl(output);
-      const previews = [...mediaUrls].filter(([,p])=>p.endsWith(".png"));
+      // Keep native bytes in the main process, off the Electron IPC object.
+      const {bitmap, ...metadata} = result;
+      const token = mediaUrl(bitmap || output);
+      const frames = [...mediaUrls].filter(([,p])=>Buffer.isBuffer(p));
+      for (const [key] of frames.slice(0,-3)) mediaUrls.delete(key);
+      const previews = [...mediaUrls].filter(([,p])=>typeof p === "string" && p.endsWith(".png"));
       for(const [key,file] of previews.slice(0,-12)){
         mediaUrls.delete(key);await fs.rm(file,{force:true}).catch(()=>{});
       }
-      return {...result,url:token,meta:f,traceId};
+      return {...metadata,url:token,meta:f,traceId};
     });
   });
   ipcMain.handle("recipe-preview", (_, { id, settings, time, gpu } = {}) => serial(async () => {

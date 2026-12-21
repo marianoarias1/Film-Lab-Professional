@@ -1,3 +1,4 @@
+mod preview_frame;
 mod photo_gpu;
 #[cfg(test)]
 mod photo_detail_tests;
@@ -1182,7 +1183,7 @@ fn run(
                     Some(deep) => deep,
                     None => render_photo(&photo.pixels, &photo.info, stages, &settings, edge, draft)?,
                 };
-                deep.to_rgba8()
+                preview_frame::display(&deep)
             }
             Source::Video(video) => {
                 let existing = state
@@ -1225,7 +1226,17 @@ fn run(
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.;
         let encode_started = Instant::now();
         let target = r["output"].as_str().ok_or("Missing output")?;
-        std::fs::write(target, png(&rendered)?).map_err(|e| e.to_string())?;
+        let stream = r["streamBitmap"] == true && edge <= 1800;
+        if stream {
+            let bytes = preview_frame::bitmap(&rendered);
+            // Keep the header and payload atomic with respect to progress events.
+            let mut writer = out.lock().map_err(|_| "Preview stream closed")?;
+            let header = json!({"id":id, "bitmapBytes":bytes.len()});
+            writeln!(writer, "{header}").and_then(|_| writer.write_all(&bytes))
+                .and_then(|_| writer.flush()).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::write(target, png(&rendered)?).map_err(|e| e.to_string())?;
+        }
         let png_ms = encode_started.elapsed().as_secs_f64() * 1000.;
         let total_ms = started.elapsed().as_secs_f64() * 1000.;
         let input = input_metrics.json();
@@ -1234,7 +1245,7 @@ fn run(
             "photoBackend":if used_gpu { "gpu" } else { "cpu" },
             "adapter":if used_gpu {lightcraft_gpu::adapter_name()} else {None},
             "previewDiagnostics":{"gpu":used_gpu,"photoDetailRevision":if settings.process_version==2 {1}else{0},"processVersion":settings.process_version,"totalMs":total_ms,"inputPreparationMs":input_ms,"decodeMs":input["decodeMs"],
-                "inputColorAndResizeMs":input["inputColorAndResizeMs"],"renderMs":render_ms,"pngEncodeAndWriteMs":png_ms,
+                "inputColorAndResizeMs":input["inputColorAndResizeMs"],"renderMs":render_ms,"pngEncodeAndWriteMs":if stream {0.} else {png_ms},"bitmapStreamMs":if stream {png_ms} else {0.},
                 "inputCacheHit":input_cache_hit,"videoCacheEntries":state.video_previews.len(),"draft":draft,"edge":edge}}),
         );
     }
