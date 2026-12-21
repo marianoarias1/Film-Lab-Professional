@@ -385,11 +385,47 @@ enum Source {
     Photo(Photo),
     Video(SharedSource),
 }
+// Only the foreground engine opts in. Keep reduced pixels, never full-resolution
+// detail inputs or intermediate stage buffers. Three 1800² RGB f32 images <112 MiB.
+type PhotoStamp = (String, u64, std::time::SystemTime);
+fn photo_stamp(path: &str) -> Option<PhotoStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((path.to_owned(), meta.len(), meta.modified().ok()?))
+}
+
 #[derive(Default)]
 struct State {
+    active_stamp: Option<PhotoStamp>,
+    recent: Vec<(String, PhotoStamp, Photo)>,
     sources: HashMap<String, Source>,
     video_previews: Vec<VideoPreviewInput>,
     detail: Option<detail::Input>,
+}
+impl State {
+    fn switch_photo(&mut self, key: &str, stamp: Option<PhotoStamp>) -> Option<Photo> {
+        let mut hit = None;
+        if let Some(index) = self.recent.iter().position(|entry| entry.0 == key) {
+            let (_, prior, photo) = self.recent.remove(index);
+            if stamp.as_ref() == Some(&prior) {
+                hit = Some(photo);
+            }
+        }
+        let previous = self.active_stamp.take();
+        let active = self.sources.drain().next();
+        if let (Some(old), Some((id, Source::Photo(mut photo)))) = (previous, active) {
+            if id != key {
+                photo.cache = StageCache::default();
+                photo.draft_cache = StageCache::default();
+                photo.tile_cache = StageCache::default();
+                self.recent.push((id, old, photo));
+                if self.recent.len() > 3 {
+                    self.recent.remove(0);
+                }
+            }
+        }
+        self.active_stamp = stamp;
+        hit
+    }
 }
 fn resize(img: Rgb32f, edge: usize) -> Rgb32f {
     let long = img.width.max(img.height);
@@ -1005,7 +1041,10 @@ fn run(
     }
     if op == "release" {
         state.detail = None;
-        state.sources.remove(key);
+        if state.sources.remove(key).is_some() {
+            state.active_stamp = None;
+        }
+        state.recent.retain(|entry| entry.0 != key);
         state.video_previews.retain(|entry| entry.key != key);
         return Ok(json!({"ok":true}));
     }
@@ -1013,10 +1052,13 @@ fn run(
     if op == "open" {
         let video = r["kind"] == "video";
         state.detail = None;
-        state.sources.clear();
+        let stamp = if !video && r["rememberPhoto"] == true { photo_stamp(path) } else { None };
+        let cached = state.switch_photo(key, stamp);
         state.video_previews.clear();
         let source = if video {
             Source::Video(video_open(path)?)
+        } else if let Some(photo) = cached {
+            Source::Photo(photo)
         } else {
             Source::Photo(photo(path, 1800)?)
         };
@@ -1340,6 +1382,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_photos_are_bounded_and_require_the_same_original() {
+        let mut state = State::default();
+        let stamp = ("original".to_owned(), 42, std::time::UNIX_EPOCH);
+        for id in ["a", "b", "c", "d", "e"] {
+            assert!(state.switch_photo(id, Some(stamp.clone())).is_none());
+            state.sources.insert(id.into(), Source::Photo(Photo {
+                pixels: Arc::new(Rgb32f::from_fn(2, 2, |_, _| [0.; 3])),
+                info: SourceInfo::default(),
+                cache: StageCache::default(), draft_cache: StageCache::default(),
+                tile_cache: StageCache::default(), width: 2, height: 2, warnings: vec![],
+            }));
+        }
+        assert_eq!(state.recent.len(), 3);
+        assert_eq!(state.recent[0].0, "b");
+        assert!(state.switch_photo("b", Some(stamp.clone())).is_some());
+        assert!(state.switch_photo("c", Some(("other".into(), 42, stamp.2))).is_none());
+        assert!(state.switch_photo("d", None).is_none());
+    }
+
     #[test]
     fn photo_glow_preview_matches_export_at_full_resolution() {
         let pixels = Arc::new(Rgb32f::from_fn(1800, 96, |x, y| {

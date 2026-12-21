@@ -104,6 +104,7 @@ async function activate(id) {
     opened = null;
     const meta = await engine.request("open", {
       key: id,
+      rememberPhoto: true,
       path: f.path,
       kind: f.kind,
     });
@@ -168,6 +169,7 @@ async function confirmReplace() {
   });
   return r.response === 1;
 }
+if (process.platform === "win32") app.setAppUserModelId("app.filmlab.professional");
 app.whenReady().then(async () => {
   cache = path.join(
     app.getPath("temp"),
@@ -377,11 +379,12 @@ app.whenReady().then(async () => {
       await fs.rm(output, { force: true }).catch(() => {});
     }
   }));
-  async function renderLibraryPreview(renderer, id, detail) {
+  async function renderLibraryPreview(renderer, id, detail, navigationSettings) {
     const output = path.join(cache, crypto.randomUUID() + ".png");
     try {
       await renderer.request("preview", {
-        key: id, settings: {}, time: 0, edge: detail === true ? 1800 : 320,
+        key: id, settings: navigationSettings ?? {}, time: 0,
+        edge: navigationSettings ? 640 : detail === true ? 1800 : 320,
         draft: detail !== true, output,
       });
       return "data:image/png;base64," + (await fs.readFile(output)).toString("base64");
@@ -391,6 +394,11 @@ app.whenReady().then(async () => {
   }
   thumbnails = require("./thumbnails.cjs").createThumbnails({
     nativeImage, platform: process.platform, worker: new Engine(binary, 2), render: renderLibraryPreview,
+  });
+  ipcMain.handle("navigation-preview", (_, { id, settings } = {}) => {
+    const file = ensureFile(id);
+    if (file.missing || file.kind !== "photo" || !settings) return null;
+    return thumbnails.prefetch(file, settings);
   });
   ipcMain.handle("library-preview", (_, { id, detail } = {}) => {
     const file = ensureFile(id);
@@ -527,7 +535,8 @@ app.whenReady().then(async () => {
   ipcMain.on("cancel", () => { cancelExport=true; engine.cancel(); });
   ipcMain.handle("remove-file", (_, id) => serial(async () => {
     ensureFile(id);
-    if(opened===id){await engine.request("release",{key:id});opened=null;}
+    await engine.request("release",{key:id});
+    if(opened===id) opened=null;
     files.delete(id);dirty=true;
     return true;
   }));
@@ -616,6 +625,7 @@ app.whenReady().then(async () => {
     return f;
   });
   win = new BrowserWindow({
+    ...(process.platform === "win32" ? { icon: path.join(__dirname, "filmlab.ico") } : {}),
     width: 1500,
     height: 980,
     minWidth: 1100,
