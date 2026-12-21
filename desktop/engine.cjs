@@ -1,6 +1,40 @@
 const { spawn } = require("node:child_process");
 const { EventEmitter } = require("node:events");
-const readline = require("node:readline");
+// Newline-delimited JSON, with optional length-prefixed binary photo frames.
+// Bytes inside a bitmap (including LF) must never enter the UTF-8 decoder.
+function readEngine(onMessage, onBitmap) {
+  let parts = [], frame, offset = 0, id;
+  return chunk => {
+    while (chunk.length) {
+      if (frame) {
+        const count = Math.min(frame.length - offset, chunk.length);
+        chunk.copy(frame,offset,0,count);
+        offset += count;
+        chunk = chunk.subarray(count);
+        if (offset === frame.length) {
+          onBitmap(id,frame);
+          frame = null;
+        }
+        continue;
+      }
+      const end = chunk.indexOf(10);
+      if (end < 0) { parts.push(chunk); return; }
+      parts.push(chunk.subarray(0,end));
+      chunk = chunk.subarray(end+1);
+      const line = Buffer.concat(parts).toString("utf8");
+      parts = [];
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (!msg) continue;
+      if (msg.bitmapBytes === undefined) { onMessage(msg); continue; }
+      if (!Number.isSafeInteger(msg.bitmapBytes) || msg.bitmapBytes < 54 ||
+          msg.bitmapBytes > 54 + 1800 * 1800 * 4) throw Error("Vista fuera de límites");
+      id = msg.id;
+      frame = Buffer.allocUnsafe(msg.bitmapBytes);
+      offset = 0;
+    }
+  };
+}
 class Engine extends EventEmitter {
   constructor(binary, maxThreads = 8) {
     super();
@@ -42,16 +76,8 @@ class Engine extends EventEmitter {
     child.stderr.on("data", (chunk) => {
       if (this.child === child) this.emit("log", chunk.toString().slice(-4000));
     });
-    readline
-      .createInterface({ input: child.stdout })
-      .on("line", (line) => {
+    const consume = readEngine(msg => {
         if (this.child !== child) return;
-        let msg;
-        try {
-          msg = JSON.parse(line);
-        } catch {
-          return;
-        }
         if (msg.event) {
           this.emit(msg.event, msg);
           return;
@@ -62,8 +88,16 @@ class Engine extends EventEmitter {
         clearTimeout(p.timer);
         msg.error
           ? p.reject(Object.assign(new Error(msg.error), { diagnostics: msg.diagnostics }))
-          : p.resolve({ ...msg.result, elapsedMs: msg.elapsedMs });
-      });
+          : p.resolve({ ...msg.result, ...(p.bitmap && {bitmap:p.bitmap}), elapsedMs: msg.elapsedMs });
+    }, (id, bitmap) => {
+      const p = this.pending.get(id);
+      if (p?.op === "preview") p.bitmap = bitmap;
+    });
+    child.stdout.on("data", chunk => {
+      if (this.child !== child) return;
+      try { consume(chunk); }
+      catch (error) { child.kill(); this.fail(error); }
+    });
     return this.request("hello");
   }
   request(op, data = {}) {
@@ -124,4 +158,4 @@ class Engine extends EventEmitter {
     child.kill();
   }
 }
-module.exports = { Engine };
+module.exports = { Engine, readEngine };

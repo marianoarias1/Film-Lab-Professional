@@ -1,3 +1,5 @@
+mod preview_frame;
+mod photo_gpu;
 #[cfg(test)]
 mod photo_detail_tests;
 #[cfg(test)]
@@ -712,7 +714,19 @@ fn render_export(
     s: &Settings,
     edge: usize,
 ) -> Result<lightcraft_pipeline::DeepImage> {
+    render_photo(pixels, info, cache, s, edge, false)
+}
+
+fn render_photo(
+    pixels: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    cache: &StageCache,
+    s: &Settings,
+    edge: usize,
+    draft: bool,
+) -> Result<lightcraft_pipeline::DeepImage> {
     let mut request = RenderRequest::fit(edge, edge);
+    if draft { request.quality = lightcraft_pipeline::Quality::Draft; }
     request.depth = OutputDepth::F32Linear;
     let mut deep =
         lightcraft_pipeline::render_deep_cached(pixels, info, &s.develop(info), &request, cache)
@@ -1149,25 +1163,27 @@ fn run(
         let mut input_ms = 0.;
         let input_cache_hit;
         let render_started;
+        let mut used_gpu = false;
         let rendered = match source {
             Source::Photo(photo) => {
                 input_cache_hit = true;
                 render_started = Instant::now();
-                render_quality(
-                    &photo.pixels,
-                    &photo.info,
-                    if draft && edge <= 320 {
-                        &photo.tile_cache
-                    } else if draft {
-                        &photo.draft_cache
-                    } else {
-                        &photo.cache
-                    },
-                    &settings,
-                    edge,
-                    OutputDepth::F32Linear,
-                    draft,
-                )
+                let stages = if draft && edge <= 320 {
+                    &photo.tile_cache
+                } else if draft {
+                    &photo.draft_cache
+                } else {
+                    &photo.cache
+                };
+                let device = if r["gpu"] == true {
+                    photo_gpu::compute(&photo.pixels, &photo.info, stages, &settings, edge, draft)
+                } else { None };
+                used_gpu = device.is_some();
+                let deep = match device {
+                    Some(deep) => deep,
+                    None => render_photo(&photo.pixels, &photo.info, stages, &settings, edge, draft)?,
+                };
+                preview_frame::display(&deep)
             }
             Source::Video(video) => {
                 let existing = state
@@ -1204,20 +1220,32 @@ fn run(
                     edge,
                     OutputDepth::F32Linear,
                     draft,
-                )
+                ).image
             }
         };
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.;
         let encode_started = Instant::now();
         let target = r["output"].as_str().ok_or("Missing output")?;
-        std::fs::write(target, png(&rendered.image)?).map_err(|e| e.to_string())?;
+        let stream = r["streamBitmap"] == true && edge <= 1800;
+        if stream {
+            let bytes = preview_frame::bitmap(&rendered);
+            // Keep the header and payload atomic with respect to progress events.
+            let mut writer = out.lock().map_err(|_| "Preview stream closed")?;
+            let header = json!({"id":id, "bitmapBytes":bytes.len()});
+            writeln!(writer, "{header}").and_then(|_| writer.write_all(&bytes))
+                .and_then(|_| writer.flush()).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::write(target, png(&rendered)?).map_err(|e| e.to_string())?;
+        }
         let png_ms = encode_started.elapsed().as_secs_f64() * 1000.;
         let total_ms = started.elapsed().as_secs_f64() * 1000.;
         let input = input_metrics.json();
         return Ok(
-            json!({"path":target,"width":rendered.image.width,"height":rendered.image.height,"ms":total_ms,
-            "previewDiagnostics":{"photoDetailRevision":if settings.process_version==2 {1}else{0},"processVersion":settings.process_version,"totalMs":total_ms,"inputPreparationMs":input_ms,"decodeMs":input["decodeMs"],
-                "inputColorAndResizeMs":input["inputColorAndResizeMs"],"renderMs":render_ms,"pngEncodeAndWriteMs":png_ms,
+            json!({"path":target,"width":rendered.width,"height":rendered.height,"ms":total_ms,
+            "photoBackend":if used_gpu { "gpu" } else { "cpu" },
+            "adapter":if used_gpu {lightcraft_gpu::adapter_name()} else {None},
+            "previewDiagnostics":{"gpu":used_gpu,"photoDetailRevision":if settings.process_version==2 {1}else{0},"processVersion":settings.process_version,"totalMs":total_ms,"inputPreparationMs":input_ms,"decodeMs":input["decodeMs"],
+                "inputColorAndResizeMs":input["inputColorAndResizeMs"],"renderMs":render_ms,"pngEncodeAndWriteMs":if stream {0.} else {png_ms},"bitmapStreamMs":if stream {png_ms} else {0.},
                 "inputCacheHit":input_cache_hit,"videoCacheEntries":state.video_previews.len(),"draft":draft,"edge":edge}}),
         );
     }
@@ -1253,13 +1281,15 @@ fn run(
                 let p = photo(path, usize::MAX)?;
                 let reveal_ms = photo_started.elapsed().as_secs_f64() * 1000.;
                 let grade_started = Instant::now();
-                let deep = render_export(
-                    &p.pixels,
-                    &p.info,
-                    &p.cache,
-                    &settings,
-                    p.width.max(p.height),
-                )?;
+                let edge = p.width.max(p.height);
+                let device = if r["gpu"] == true {
+                    photo_gpu::compute(&p.pixels, &p.info, &p.cache, &settings, edge, false)
+                } else { None };
+                let used_gpu = device.is_some();
+                let deep = match device {
+                    Some(deep) => deep,
+                    None => render_export(&p.pixels, &p.info, &p.cache, &settings, edge)?,
+                };
                 let deep = delivery.transform(deep, 1.)?;
                 let output_width = deep.width;
                 let output_height = deep.height;
@@ -1312,7 +1342,7 @@ fn run(
                 let write_started = Instant::now();
                 std::fs::write(target, bytes).map_err(|e| e.to_string())?;
                 let diagnostics = json!({"schemaVersion":1,"appVersion":env!("CARGO_PKG_VERSION"),"processVersion":settings.process_version,"photoDetailRevision":if settings.process_version==2 {1}else{0},"status":"completed","format":ext,"width":output_width,"height":output_height,"delivery":delivery,
-                    "revealMs":reveal_ms,"gradeMs":grade_ms,"encodeMs":encode_ms,"writeMs":write_started.elapsed().as_secs_f64()*1000.,
+                    "photoBackend":if used_gpu {"gpu"} else {"cpu"},"revealMs":reveal_ms,"gradeMs":grade_ms,"encodeMs":encode_ms,"writeMs":write_started.elapsed().as_secs_f64()*1000.,
                     "wallMs":photo_started.elapsed().as_secs_f64()*1000.,"displayPreviewGenerated":ext=="jpg"||ext=="jpeg","histogramGenerated":false,"settings":settings});
                 export_diagnostics::save_last(diagnostics.clone());
                 Ok(json!({"path":target,"engine":ENGINE,"diagnostics":diagnostics}))
@@ -1377,6 +1407,8 @@ fn main() {
             ),
         }
     }
+    lightcraft_gpu::begin_shutdown();
+    lightcraft_gpu::wait_idle(std::time::Duration::from_secs(2));
 }
 
 #[cfg(test)]

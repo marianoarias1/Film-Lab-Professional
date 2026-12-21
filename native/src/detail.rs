@@ -57,13 +57,22 @@ pub fn render(input: &Input, settings: &Settings, r: &Value) -> Result<Value> {
     before.denoise = 0.;
     before.denoise_color = Some(0.);
     let run = |s: &Settings, cache| {
-        lightcraft_pipeline::render_cached(
+        let develop = s.develop(&input.info);
+        let accelerated = if r["gpu"] == true {
+            let mut linear = RenderRequest::fit(fw, fh);
+            linear.window = Some(work);
+            linear.depth = lightcraft_pipeline::OutputDepth::F32Linear;
+            lightcraft_gpu::render(&input.pixels, &input.info, &develop, &linear, Some(cache))
+        } else {
+            None
+        };
+        accelerated.unwrap_or_else(|| lightcraft_pipeline::render_cached(
             &input.pixels,
             &input.info,
-            &s.develop(&input.info),
+            &develop,
             &request,
             cache,
-        )
+        ))
         .image
         .crop(x - left, y - top, w, h)
     };

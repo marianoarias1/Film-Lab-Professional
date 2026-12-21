@@ -214,6 +214,11 @@ app.whenReady().then(async () => {
     const file = mediaUrls.get(u.pathname.slice(1));
     if (u.hostname !== "media" || !file)
       return new Response("Not found", { status: 404 });
+    if (Buffer.isBuffer(file)) {
+      return new Response(file, {headers: {
+        "Content-Type":"image/bmp", "Access-Control-Allow-Origin":"null", "Cache-Control":"no-store",
+      }});
+    }
     const response = await net.fetch(pathToFileURL(file).href, { headers: req.headers });
     const headers = new Headers(response.headers);
     // The sandboxed file:// editor has an opaque origin. Only tokenized media
@@ -352,28 +357,34 @@ app.whenReady().then(async () => {
       const f = await activate(m.id);
       const openMs = performance.now()-started;
       const output = path.join(cache,crypto.randomUUID()+".png");
-      const edge = m.draft ? 640 : 1500;
+      const draft = !!m.draft;
+      const edge = draft ? 640 : f.kind === "photo" ? 1800 : 1500;
       const settings = m.original ? {} : m.settings;
       const result = await engine.request("preview",{
-        key:f.id,settings,time:m.time || 0,edge,draft:!!m.draft,output,
+        streamBitmap:f.kind === "photo" && !draft && !m.original,
+        key:f.id,settings,time:m.time || 0,edge,draft,gpu:m.gpu === true,output,
       });
-      const traceId = previewMetrics.add({fileName:f.name,kind:f.kind,quality:m.draft?"draft":"refined",original:!!m.original,
+      const traceId = previewMetrics.add({fileName:f.name,kind:f.kind,quality:draft?"draft":"refined",original:!!m.original,
         timeSeconds:m.time || 0,edge,settings:structuredClone(settings),queueWaitMs:started-arrived,openMs,
         serviceMs:performance.now()-started,native:result.previewDiagnostics});
-      const token = mediaUrl(output);
-      const previews = [...mediaUrls].filter(([,p])=>p.endsWith(".png"));
+      // Keep native bytes in the main process, off the Electron IPC object.
+      const {bitmap, ...metadata} = result;
+      const token = mediaUrl(bitmap || output);
+      const frames = [...mediaUrls].filter(([,p])=>Buffer.isBuffer(p));
+      for (const [key] of frames.slice(0,-3)) mediaUrls.delete(key);
+      const previews = [...mediaUrls].filter(([,p])=>typeof p === "string" && p.endsWith(".png"));
       for(const [key,file] of previews.slice(0,-12)){
         mediaUrls.delete(key);await fs.rm(file,{force:true}).catch(()=>{});
       }
-      return {...result,url:token,meta:f,traceId};
+      return {...metadata,url:token,meta:f,traceId};
     });
   });
-  ipcMain.handle("recipe-preview", (_, { id, settings, time } = {}) => serial(async () => {
+  ipcMain.handle("recipe-preview", (_, { id, settings, time, gpu } = {}) => serial(async () => {
     // Background tiles may not reopen an original after the user switched files.
     if (opened !== id || !files.has(id)) return null;
     const output = path.join(cache, crypto.randomUUID() + ".png");
     try {
-      await engine.request("preview", { key: id, settings, time, edge: 240, draft: true, output });
+      await engine.request("preview", { key: id, settings, time, gpu:gpu === true, edge: 240, draft: true, output });
       return "data:image/png;base64," + (await fs.readFile(output)).toString("base64");
     } finally {
       await fs.rm(output, { force: true }).catch(() => {});
@@ -417,6 +428,7 @@ app.whenReady().then(async () => {
     const beforeOutput = path.join(cache, crypto.randomUUID() + ".png");
     try {
       const result = await engine.request("detail-preview", {
+        gpu:m.gpu === true,
         key: file.id, path: file.path, settings: m.settings, time: m.time || 0,
         x: m.x, y: m.y, width: m.width, height: m.height, output, beforeOutput,
       });
@@ -493,6 +505,7 @@ app.whenReady().then(async () => {
         }
         try {
           nativeResult = await engine.request("export", {
+            gpu:m.gpu === true,
             key: f.id,
             path: f.path,
             settings,

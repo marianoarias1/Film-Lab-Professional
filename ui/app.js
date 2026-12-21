@@ -1,3 +1,4 @@
+import { mountGpuPreview } from "./gpu-preview.js";
 import {Navigation} from "./navigation.js";
 import {FilmstripPreviews} from "./filmstrip-previews.js";
 import {addCurvePoint, moveCurvePoint} from "./curve-tools.js";
@@ -40,6 +41,8 @@ let activeMaskId=null, brushSize=.05, brushFeather=60, brushErase=false, maskDra
 const $ = (id) => document.getElementById(id),
   api = window.filmLab;
 mountScopes($);
+let displayedDraft = null;
+const gpu = mountGpuPreview($, () => { previewQueue.invalidate(); schedulePreview(); });
 const state = { name: "Sin título", files: [], activeId: null };
 const thumbnails = new WeakMap();
 const thumbnailCanvas = document.createElement("canvas");
@@ -265,13 +268,13 @@ function stopPlayback() {
     $("preview").hidden = false;
   }
 }
-function edited({ render = true } = {}) {
+function edited({ render = true, finalOnly = false } = {}) {
   stopPlayback();
   originalUrl = null;
   saveSoon();
   updateButtons();
   drawRecipes();
-  if (render) schedulePreview();
+  if (render) schedulePreview(false, finalOnly);
 }
 function updateButtons() {
   library.refresh();
@@ -477,11 +480,12 @@ function slider(def, scope = "") {
   const track=colorTrack(key);if(track){input.style.background=track;input.classList.add("color-track");}
   el.append(row, input);
   const start = () => {
-    if (!gesture && current())
+    if (!gesture && current()) {
       gesture = {
         id: current().id,
         before: structuredClone(current().settings),
       };
+    }
   };
   input.onpointerdown = start;
   input.onkeydown = (e) => {
@@ -495,6 +499,7 @@ function slider(def, scope = "") {
     start();
     const f = current();
     if (!f || busy) return;
+    if (gesture) gesture.input = true;
     setSettingValue(f.settings,key,Number(input.value));
     f.recipe = null;
     output.value = input.value;
@@ -503,9 +508,11 @@ function slider(def, scope = "") {
   const finish = () => {
     const f = current();
     if (gesture && gesture.id === f?.id) {
-      commitEdit(f, gesture.before);
+      const gestureInput = gesture.input;
+      const changed = commitEdit(f, gesture.before);
       gesture = null;
-      edited();
+      if (!changed && !gestureInput) return;
+      edited({ finalOnly: f.kind === "photo" });
     }
   };
   input.onchange = finish;
@@ -756,6 +763,8 @@ function activate(id) {
   previewRevision++;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   originalUrl = null;
   objectSource=null;cancelSceneAnalysis();sceneResult=null;sceneHover=null;
@@ -795,6 +804,7 @@ const previewQueue = new PreviewQueue({
   },
   onError: (error, job) => {
     if (job.id !== state.activeId) return;
+    gpu.stop();
     provisional.hidden = true;
     $("warning").textContent = error.message;
     $("warning").hidden = false;
@@ -806,6 +816,9 @@ const previewQueue = new PreviewQueue({
     const image = new Image(); image.crossOrigin = "anonymous"; image.src = result.url;
     await image.decode();
     if (!isCurrent() || job.id !== state.activeId || busy) return false;
+    if (!before && current().kind === "photo") gpu.present(image,result);
+    else gpu.stop();
+    displayedDraft = { id: job.id, revision: job.revision, image };
     provisional.hidden = true;
     if (job.draft && job.revision === previewRevision && current().kind === "photo")
       navigation.remember(current(), job.settings, image);
@@ -814,13 +827,14 @@ const previewQueue = new PreviewQueue({
     previewAspect??=image.naturalWidth/image.naturalHeight;
     fitPreview();
     previewUrl = result.url;
-    $("preview").src = before && originalUrl ? originalUrl : result.url;
+    const target = before && originalUrl ? originalUrl : result.url;
+    if ($("preview").src !== target) $("preview").src = target;
     $("preview").hidden = false;
     $("emptyState").hidden = true;
     $("renderTime").textContent = "";
-    $("engineStatus").textContent = "CPU · float32 · preview reducida";
+    $("engineStatus").textContent = (result.photoBackend === "gpu" ? "GPU" : "CPU") + " · float32";
     const file = current();
-    if (!job.draft || !thumbnails.has(file)) updateThumbnail(file, image);
+    if ((!job.draft && !job.interactive) || !thumbnails.has(file)) updateThumbnail(file, image);
     Object.assign(file, {width:result.meta.width,height:result.meta.height,duration:result.meta.duration,raw:result.meta.raw});
     const caption = $("filmstrip").querySelector(`[data-file-id="${CSS.escape(file.id)}"] small`);
     if (caption) caption.textContent = filmstripCaption(file);
@@ -848,7 +862,7 @@ const previewQueue = new PreviewQueue({
 });
 const recipePreviews = mountRecipePreviews({
   scroll: $("filtersPanel"),
-  request: api?.recipePreview,
+  request: api?.recipePreview && (job => api.recipePreview({...job,gpu:gpu.enabled})),
   canRender: () => !libraryOpen() && !!previewUrl && !busy && !before && $("playback").hidden
     && !previewQueue.running && !previewQueue.pending,
 });
@@ -858,7 +872,7 @@ function syncRecipeContext() {
     ? { id: file.id, file, time: 0 }
     : null);
 }
-function schedulePreview(draft = false) {
+function schedulePreview(draft = false, finalOnly = false) {
   navigation.cancel();
   detailInspector.update();
   recipePreviews.pause();
@@ -867,8 +881,22 @@ function schedulePreview(draft = false) {
   if (!file || busy || libraryOpen()) return;
   const revision = ++previewRevision;
   const inputAt = performance.now();
-  const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt};
-  // Submit immediately: waiting for the user to pause starves continuous drags.
+  const job = {id:file.id,settings:structuredClone(file.settings),time:0,revision,inputAt,gpu:gpu.enabled};
+  // Only navigation gets a reduced draft. A drag uses the same native settings,
+  // size and stage cache as its commit, even before the first photo has loaded.
+  if (file.kind === "photo" && (draft || finalOnly || displayedDraft?.id === file.id)) {
+    const reused = previewQueue.requestPhoto({...job,draft:false,interactive:draft,refinement:!draft});
+    if (reused && !draft && !previewQueue.running && !previewQueue.pending) {
+      if (displayedDraft?.id === file.id) {
+        displayedDraft.revision = revision;
+        updateThumbnail(file, displayedDraft.image);
+        navigation.plan(state.files, file, direction);
+      }
+      recipePreviews.wake();
+      filmstripPreviews.wake();
+    }
+    return;
+  }
   previewQueue.request({...job,draft:true});
   function refine() {
     if (revision !== previewRevision || file.id !== state.activeId || busy || libraryOpen()) return;
@@ -983,6 +1011,7 @@ $("before").onpointerdown = async (e) => {
   if (!current() || busy) return;
   e.preventDefault();
   $("before").setPointerCapture(e.pointerId);
+  gpu.stop();
   before = true;
   drawMaskOutline();
   const token = ++beforeToken;
@@ -994,6 +1023,7 @@ $("before").onpointerdown = async (e) => {
   }
   try {
     const r = await api.preview({
+      gpu:gpu.enabled,
       id,
       settings: {},
       original: true,
@@ -1015,6 +1045,7 @@ function endBefore() {
   beforeToken++;
   $("before").textContent = "Antes / Después";
   if (previewUrl) $("preview").src = previewUrl;
+  if (current()?.kind === "photo" && displayedDraft?.id === state.activeId) gpu.present(displayedDraft.image);
 }
 $("before").onpointerup = endBefore;
 $("before").onpointercancel = endBefore;
@@ -1218,6 +1249,8 @@ function clearEditor() {
   previewRevision++;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   stopPlayback();
@@ -1309,6 +1342,8 @@ async function doExport(files, proxy = false) {
   cancelPending = false;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   previewRevision++;
@@ -1325,6 +1360,7 @@ async function doExport(files, proxy = false) {
   $("progressDialog").showModal();
   try {
     const result = await api.exportFiles({
+      gpu:gpu.enabled,
       ids: files.map(file => file.id),
       settings: Object.fromEntries(
         files.map((f) => [f.id, structuredClone(f.settings)]),
@@ -2109,6 +2145,8 @@ $('confirmRemoveFile').onclick=async()=>{
   endMask(true);cancelMaskTool();stopPlayback();
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();clearTimeout(renderTimer);previewRevision++;
   busy=true;updateButtons();
   try{
@@ -2210,6 +2248,8 @@ function showLibrary() {
   previewRevision++;
   navigation.cancel();
   provisional.hidden = true;
+  gpu.stop();
+  displayedDraft = null;
   previewQueue.invalidate();
   clearTimeout(renderTimer);
   recipePreviews.pause();

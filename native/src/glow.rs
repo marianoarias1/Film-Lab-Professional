@@ -129,10 +129,10 @@ fn directional_halo_quality(highlights: &Rgb32f, s: &Glow, photo: bool) -> Rgb32
     })
 }
 pub fn apply(d: &mut DeepImage, s: &Glow, mask: Option<(&lightcraft_develop::Mask, &Frame)>) {
-    apply_quality(d, s, mask, false);
+    apply_quality(d, s, mask, false, false);
 }
 pub fn apply_photo(d: &mut DeepImage, s: &Glow, mask: Option<(&lightcraft_develop::Mask, &Frame)>) {
-    apply_quality(d, s, mask, true);
+    apply_quality(d, s, mask, true, false);
 }
 // A small spread needs a finer grid to represent its thin trails; broader halos
 // can use a coarser grid. The cap bounds memory regardless of source resolution.
@@ -143,11 +143,12 @@ fn working_edge(s: &Glow, photo: bool) -> f32 {
         768.
     }
 }
-fn apply_quality(
+pub(crate) fn apply_quality(
     d: &mut DeepImage,
     s: &Glow,
     mask: Option<(&lightcraft_develop::Mask, &Frame)>,
     photo: bool,
+    gpu: bool,
 ) {
     if !s.enabled || s.amount <= 0. {
         return;
@@ -243,6 +244,16 @@ fn apply_quality(
     let color = [1. + 0.25 * tint, 1., 1. - 0.25 * tint];
     let directional = ["motion", "streak"].contains(&s.style.as_str());
     let amount = s.amount as f32 / 100. * if directional { 3. } else { 1.5 };
+    if gpu {
+        let effect = lightcraft_gpu::PhotoEffect::Glow(
+            &halo, coverage.as_ref().map(|m| m.data.as_slice()),
+            color.map(|x| x * amount), directional,
+        );
+        if let Some(result) = crate::photo_gpu::effect(v, ow, oh, effect) {
+            *v = result;
+            return;
+        }
+    }
     for y in 0..oh {
         for x in 0..ow {
             let gx = ((x as f32 + 0.5) * w as f32 / ow as f32 - 0.5).clamp(0., (w - 1) as f32);
