@@ -43,7 +43,16 @@ function plotHistogram(ctx, bins, x, y, w, h, compact) {
   ctx.restore();
 }
 
-function plotWave(ctx, raster, sample, mode, x, y, w, h) {
+// Separate phosphor colors keep single-channel traces distinct. Only dense
+// coincident RGB traces approach white. Gain affects display, never sample bins.
+const TRACES = [[255, 29, 40], [26, 255, 55], [47, 92, 255]];
+export function traceIntensity(count, total, gain = 1) {
+  if (!count || !total) return 0;
+  const signal = count * gain;
+  return .98 * signal / (signal + .012 * total);
+}
+
+function plotWave(ctx, raster, sample, mode, x, y, w, h, gain) {
   const { wave, width: sampleWidth, height } = sample;
   if (!wave) return;
   const width = mode === "parade" ? BINS * 3 : BINS;
@@ -56,15 +65,14 @@ function plotWave(ctx, raster, sample, mode, x, y, w, h) {
     height * (Math.ceil((column + 1) * sampleWidth / BINS) -
       Math.ceil(column * sampleWidth / BINS)));
   for (let c = 0; c < 3; c++) {
-    const color = CHANNELS[c];
+    const color = TRACES[c];
     for (let i = 0; i < wave[c].length; i++) {
       const n = wave[c][i];
       if (!n) continue;
       const column = i % BINS;
       const col = column + (mode === "parade" ? c * BINS : 0);
       const p = (Math.floor(i / BINS) * width + col) * 4;
-      const density = Math.sqrt(n / samplesPerColumn[column]);
-      const intensity = .72 * density / (density + .18);
+      const intensity = traceIntensity(n, samplesPerColumn[column], gain);
       // Screen blending lets traces overlap without clipping to solid white.
       for (let k = 0; k < 3; k++) {
         const previous = frame.data[p + k];
@@ -87,6 +95,19 @@ export function mountScopes($) {
   const sampleCtx = sampler.getContext("2d", { willReadFrequently: true });
   let mode = "histogram", data = null, timer = 0, last = -Infinity;
   let expanded = false;
+  const intensity = $("scopeIntensity");
+  try {
+    const saved = Number(localStorage.getItem("filmlab.scopes.intensity"));
+    if (saved >= 25 && saved <= 250) intensity.value = saved;
+  } catch {}
+  function updateIntensity() {
+    $("scopePercent").textContent = intensity.value + "%";
+  }
+  updateIntensity();
+  intensity.oninput = () => { updateIntensity(); paint(); };
+  intensity.onchange = () => {
+    try { localStorage.setItem("filmlab.scopes.intensity", intensity.value); } catch {}
+  };
 
   function paint() {
     if (!data) return;
@@ -105,7 +126,12 @@ export function mountScopes($) {
     const w = cssWidth - x - 12, h = cssHeight - 32;
     ctx.font = "10px system-ui";
     ctx.fillStyle = "#9ca8a1";
-    ctx.strokeStyle = "#303632";
+    if (mode !== "histogram") {
+      ctx.fillStyle = "#010203";
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = "#a9b2ab";
+    }
+    ctx.strokeStyle = mode === "histogram" ? "#303632" : "#292b26";
     ctx.lineWidth = 1;
     ctx.textAlign = "right";
     for (let i = 0; i <= 4; i++) {
@@ -124,7 +150,7 @@ export function mountScopes($) {
         ctx.textAlign = align; ctx.fillText(t, x + w * position, y + h + 15);
       }
     } else {
-      plotWave(ctx, raster, data, mode, x, y, w, h);
+      plotWave(ctx, raster, data, mode, x, y, w, h, Number(intensity.value) / 100);
       ctx.textAlign = "center";
       if (mode === "parade") ["R", "G", "B"].forEach((t, i) => ctx.fillText(t, x + w * (i + .5) / 3, y + h + 15));
       else ctx.fillText("Posición horizontal", x + w / 2, y + h + 15);
@@ -181,6 +207,7 @@ export function mountScopes($) {
   $("scopeModes").querySelectorAll("[data-scope]").forEach(button => {
     button.onclick = () => {
       mode = button.dataset.scope;
+      $("scopeGain").hidden = mode === "histogram";
       plot.setAttribute("aria-label", LABELS[mode] + " de la vista previa");
       $("scopeModes").querySelectorAll("[data-scope]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
       schedule();
