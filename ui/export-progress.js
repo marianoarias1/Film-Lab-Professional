@@ -16,6 +16,7 @@ export function progressView(p) {
     preparing:'Abriendo original', developing:'Revelando', encoding:'Codificando', finalizing:'Guardando',
   }[p.phase] || 'Procesando');
   return {
+    encoder:'', fallback:'',
     fraction, headline:`Foto ${index+1} de ${total} · ${percent} % · ${phase}`,
     filename:p.fileName || '',
     speed:average>0 && total>1 ? (60/average).toFixed(1)+' fotos/min' : '',
