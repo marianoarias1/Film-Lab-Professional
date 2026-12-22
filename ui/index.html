@@ -228,6 +228,8 @@
           <button id="startSync" class="outline" disabled>Sincronizar…</button>
           <button id="cancelSync" class="plain" hidden>Salir de selección</button>
           <span id="syncSelectionStatus" role="status"></span>
+          <button id="removeSelected" class="outline" disabled>Quitar seleccionados</button>
+          <button id="removeAll" class="outline" disabled>Quitar todos</button>
         </div></section>
         </div>
         <footer>
@@ -350,7 +352,7 @@
       ><button id="openProject" class="outline">Abrir proyecto…</button
       ><button id="newProject" class="outline">Nuevo proyecto</button>
     </div>
-    <dialog id="removeFileDialog"><h2>Quitar del proyecto</h2><p id="removeFileName"></p><p>Se quitará este archivo y sus ajustes del proyecto. El original permanece en tu disco.</p><div class="dialog-actions"><button id="cancelRemoveFile" class="outline">Cancelar</button><button id="confirmRemoveFile" class="dark">Quitar del proyecto</button></div></dialog>
+    <dialog id="removeFileDialog" aria-labelledby="removeHeading" aria-describedby="removeFileName removeNote"><h2 id="removeHeading">Quitar del proyecto</h2><p id="removeFileName"></p><p id="removeNote"></p><div class="dialog-actions"><button id="cancelRemoveFile" autofocus class="outline">Cancelar</button><button id="confirmRemoveFile" class="dark">Quitar</button></div></dialog>
     <dialog id="adjustmentDialog" aria-labelledby="adjustmentTitle">
       <div class="dialog-title"><h2 id="adjustmentTitle">Copiar ajustes</h2></div>
       <p id="adjustmentSource"></p>
@@ -397,10 +399,8 @@
     <dialog id="progressDialog">
       <h2 id="progressTitle">Preparando exportación</h2>
       <progress id="progress" max="1" value="0"></progress>
-      <p id="progressText">Procesando en tu equipo…</p>
       <div class="export-stats" aria-live="polite">
-        <p id="progressFile"></p><p id="progressSpeed"></p>
-        <p id="progressEta"></p><p id="progressElapsed"></p>
+        <span id="progressText"></span><span id="progressEta"></span>
       </div>
       <button id="cancelExport" class="outline">Cancelar</button>
     </dialog>

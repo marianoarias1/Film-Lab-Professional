@@ -575,11 +575,16 @@ app.whenReady().then(async () => {
     return true;
   });
   ipcMain.on("cancel", () => { cancelExport=true; engine.cancel(); });
-  ipcMain.handle("remove-file", (_, id) => serial(async () => {
-    ensureFile(id);
-    await engine.request("release",{key:id});
-    if(opened===id) opened=null;
-    files.delete(id);dirty=true;
+  ipcMain.handle("remove-file", (_, selection) => serial(async () => {
+    const ids = new Set(Array.isArray(selection) ? selection : [selection]);
+    for (const id of ids) ensureFile(id);
+    // Release cached inputs first. Only commit the project change after all releases.
+    for (const id of ids) {
+      if (opened === id) opened = null;
+      await engine.request("release", {key:id});
+    }
+    for (const id of ids) files.delete(id);
+    dirty = true;
     return true;
   }));
   ipcMain.handle("autosave", async (_, p) => {
