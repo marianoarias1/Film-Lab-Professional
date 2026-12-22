@@ -50,11 +50,20 @@ function chart(){
    const output=path.join(out,'process-v'+version+'-export.png');
    const r=await e.request('export',{key:'v2',path:source,settings:{...common,processVersion:version},output});
    assert.equal(r.diagnostics.processVersion,2);assert.equal(r.diagnostics.photoDetailRevision,1);assert.equal(r.diagnostics.settings.processVersion,2);
-   const bytes=await fs.readFile(output);assert.equal(bytes[24],16);assert(bytes.includes(Buffer.from('iCCP')));
+   const direct=path.join(out,'direct-'+version+'.png');
+   const batch=await e.request('export',{key:'unopened',directPhoto:true,path:source,settings:common,output:direct});
+   assert.equal(batch.diagnostics.photoBackend,'cpu');
+   assert.equal(batch.diagnostics.directPhoto,true);
+   const bytes=await fs.readFile(output);
+   assert.deepEqual(await fs.readFile(direct),bytes);
+   assert.equal(bytes[24],16);assert(bytes.includes(Buffer.from('iCCP')));
    await e.request('open',{key:'reopen',kind:'photo',path:output});
    await e.request('preview',{key:'reopen',settings:{},edge:384,output:path.join(out,'process-reopened-'+version+'.png')});
   }
   await e.request('open',{key:'v2',kind:'photo',path:source});
+  const jpeg=await e.request('export',{key:'unopened',directPhoto:true,gpu:true,path:source,settings:common,output:path.join(out,'batch.jpg')});
+  assert.ok(['gpu','cpu'].includes(jpeg.diagnostics.photoBackend));
+  assert.equal(jpeg.diagnostics.gpuRequested,true);
   const detail=path.join(out,'process-detail.png'),before=path.join(out,'process-before.png');
   const details=[];
   for(const version of [1,2,1]){

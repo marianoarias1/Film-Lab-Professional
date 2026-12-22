@@ -14,7 +14,7 @@ import {fittedPreview, colorTrack, panPreview} from "./display-controls.js";
 import {clamp, createShape, linearGeometry, transformShape, shapeAlpha, brushAlpha, maskCoverage, maskPreview} from "./mask-geometry.js";
 import webCatalog from "./catalog/web-recipes.js";
 import {PreviewQueue} from "./preview-queue.js";
-import {progressView} from "./export-progress.js";
+import {progressView, exportSummary} from "./export-progress.js";
 let cancelPending = false;
 import {
   defaults,
@@ -1378,7 +1378,7 @@ async function doExport(files, proxy = false) {
         $("playback").src = result[0].url;
         await $("playback").play();
       } else {
-        toast(`${result.length} archivo(s) exportados.`);
+        toast(exportSummary(result));
         const warning=result.find(r=>r.reportWarning)?.reportWarning;
         if(warning) message("Exportación completada",warning);
       }

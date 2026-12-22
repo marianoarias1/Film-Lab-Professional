@@ -7,7 +7,7 @@ function makeReport({name,kind,result,status='completed',error=null,openMs=0,wal
     host:{platform:process.platform,arch:process.arch,cpu:os.cpus()[0]?.model||'unknown',logicalProcessors:os.availableParallelism(),ramBytes:os.totalmem()},
     timings:{openMs,desktopWallMs:wallMs},
     export:result?.diagnostics||result||null,
-    notes:['Los tiempos acumulados de etapas pueden superponerse; no deben sumarse como tiempo total.','El informe no contiene fotos, video ni rutas de los originales.','NVENC acelera la codificación. Los ajustes de LightCraft siguen usando CPU.'],
+    notes:['Los tiempos acumulados de etapas pueden superponerse; no deben sumarse como tiempo total.','El informe no contiene fotos, video ni rutas de los originales.',kind === 'photo' ? 'photoBackend identifica el motor de revelado. La codificación JPEG y PNG usa CPU.' : 'NVENC acelera la codificación de video.'],
   };
   // Redact known local paths even when upstream errors include a filename.
   let json=JSON.stringify(report);

@@ -1091,7 +1091,11 @@ fn run(
     let mut settings: Settings =
         serde_json::from_value(r["settings"].clone()).map_err(|e| e.to_string())?;
     settings.validate()?;
+    // Full-resolution batch requests bypass the preview loader and leave the
+    // editor's active photo and its GPU stage cache untouched.
+    let direct_photo = op == "export" && r["directPhoto"] == true;
     settings.process_version = match state.sources.get(key) {
+        _ if direct_photo => 2,
         Some(Source::Photo(_)) => 2,
         _ => 1,
     };
@@ -1263,23 +1267,19 @@ fn run(
                 .map_err(|e| e.to_string())?;
         delivery.validate()?;
         let target = r["output"].as_str().ok_or("Missing output")?;
-        let source = state.sources.get(key).ok_or("Archivo no abierto")?;
+        let source = if direct_photo { None } else { state.sources.get(key) };
         match source {
-            Source::Video(v) => export_video(
-                v,
-                settings,
-                delivery,
-                target,
-                r["proxy"].as_bool().unwrap_or(false),
-                encoding,
-                id,
-                out,
-                cancel,
+            None if !direct_photo => Err("Archivo no abierto".into()),
+            Some(Source::Video(v)) => export_video(
+                v, settings, delivery, target, r["proxy"].as_bool().unwrap_or(false),
+                encoding, id, out, cancel,
             ),
-            Source::Photo(_) => {
+            Some(Source::Photo(_)) | None => {
                 let photo_started = Instant::now();
                 let p = photo(path, usize::MAX)?;
                 let reveal_ms = photo_started.elapsed().as_secs_f64() * 1000.;
+                if cancel.load(Ordering::Relaxed) { return Err("Exportación cancelada".into()); }
+                send(&out, json!({"event":"progress","id":id,"fraction":0.2,"phase":"developing"}));
                 let grade_started = Instant::now();
                 let edge = p.width.max(p.height);
                 let device = if r["gpu"] == true {
@@ -1290,6 +1290,12 @@ fn run(
                     Some(deep) => deep,
                     None => render_export(&p.pixels, &p.info, &p.cache, &settings, edge)?,
                 };
+                drop(p);
+                if cancel.load(Ordering::Relaxed) { return Err("Exportación cancelada".into()); }
+                let backend = if used_gpu {"gpu"} else {"cpu"};
+                let adapter = if used_gpu { lightcraft_gpu::adapter_name() } else { None };
+                send(&out, json!({"event":"progress","id":id,"phase":"encoding","fraction":0.7,
+                    "photoBackend":backend,"adapter":adapter,"gpuRequested":r["gpu"] == true}));
                 let deep = delivery.transform(deep, 1.)?;
                 let output_width = deep.width;
                 let output_height = deep.height;
@@ -1307,7 +1313,7 @@ fn run(
                 };
                 let bytes = if ext == "jpg" || ext == "jpeg" {
                     lightcraft_codecs::encode_jpeg(
-                        &lightcraft_codecs::EncodeImage::rgba8(&deep.to_rgba8()),
+                        &lightcraft_codecs::EncodeImage::rgba8(&preview_frame::display(&deep)),
                         delivery.jpeg_quality,
                         lightcraft_codecs::ChromaSubsampling::S444,
                         &meta,
@@ -1339,10 +1345,12 @@ fn run(
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Exportación cancelada".into());
                 }
+                send(&out, json!({"event":"progress","id":id,"phase":"finalizing","fraction":0.95,
+                    "photoBackend":backend,"adapter":adapter,"gpuRequested":r["gpu"] == true}));
                 let write_started = Instant::now();
                 std::fs::write(target, bytes).map_err(|e| e.to_string())?;
                 let diagnostics = json!({"schemaVersion":1,"appVersion":env!("CARGO_PKG_VERSION"),"processVersion":settings.process_version,"photoDetailRevision":if settings.process_version==2 {1}else{0},"status":"completed","format":ext,"width":output_width,"height":output_height,"delivery":delivery,
-                    "photoBackend":if used_gpu {"gpu"} else {"cpu"},"revealMs":reveal_ms,"gradeMs":grade_ms,"encodeMs":encode_ms,"writeMs":write_started.elapsed().as_secs_f64()*1000.,
+                    "photoBackend":backend,"gpuRequested":r["gpu"] == true,"adapter":adapter,"directPhoto":direct_photo,"revealMs":reveal_ms,"gradeMs":grade_ms,"encodeMs":encode_ms,"writeMs":write_started.elapsed().as_secs_f64()*1000.,
                     "wallMs":photo_started.elapsed().as_secs_f64()*1000.,"displayPreviewGenerated":ext=="jpg"||ext=="jpeg","histogramGenerated":false,"settings":settings});
                 export_diagnostics::save_last(diagnostics.clone());
                 Ok(json!({"path":target,"engine":ENGINE,"diagnostics":diagnostics}))
