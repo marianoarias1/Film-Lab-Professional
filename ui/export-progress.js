@@ -15,13 +15,9 @@ export function progressView(p) {
   const phase = p.committed ? 'Guardada' : ({
     preparing:'Abriendo original', developing:'Revelando', encoding:'Codificando', finalizing:'Guardando',
   }[p.phase] || 'Procesando');
-  const backend = p.photoBackend;
   return {
     fraction, headline:`Foto ${index+1} de ${total} · ${percent} % · ${phase}`,
     filename:p.fileName || '',
-    encoder:backend === 'gpu' ? 'Revelado · GPU' + (p.adapter ? ' · '+p.adapter : '') :
-      backend === 'cpu' ? 'Revelado · CPU' : '',
-    fallback:backend === 'cpu' && p.gpuRequested ? 'Se usó CPU como respaldo para esta foto.' : '',
     speed:average>0 && total>1 ? (60/average).toFixed(1)+' fotos/min' : '',
     eta:average>0 && remaining>0 && done<total ? 'Quedan aprox. '+durationLabel(remaining) : '',
     elapsed:'Transcurrido · '+durationLabel(p.elapsedSeconds),
@@ -29,9 +25,5 @@ export function progressView(p) {
 }
 
 export function exportSummary(results) {
-  const gpu = results.filter(r=>r.diagnostics?.photoBackend==='gpu').length;
-  const cpu = results.filter(r=>r.diagnostics?.photoBackend==='cpu').length;
-  const label = results.length === 1 ? '1 archivo exportado' : results.length+' archivos exportados';
-  const counts = [gpu && gpu+' GPU',cpu && cpu+' CPU'].filter(Boolean);
-  return counts.length ? label+' · Revelado · '+counts.join(' / ') : label;
+  return results.length === 1 ? '1 archivo exportado' : results.length+' archivos exportados';
 }

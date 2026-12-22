@@ -8,6 +8,10 @@ fn encode(x: f32) -> u8 {
 }
 
 pub fn display(deep: &DeepImage) -> Rgba8 {
+    display_into(deep, Vec::new())
+}
+
+pub fn display_into(deep: &DeepImage, mut data: Vec<[u8;4]>) -> Rgba8 {
     let DeepSamples::F32(rgb) = &deep.samples else { return deep.to_rgba8() };
     if deep.space != OutputSpace::Srgb { return deep.to_rgba8(); }
     // Only use a table entry when both endpoints round to the same sRGB byte.
@@ -21,7 +25,8 @@ pub fn display(deep: &DeepImage) -> Rgba8 {
         let [lo, hi] = table[((x * N as f32) as usize).min(N-1)];
         if lo == hi { lo } else { encode(x) }
     };
-    let mut image = Rgba8::new(deep.width, deep.height);
+    data.resize(deep.width*deep.height, [0;4]);
+    let mut image = Rgba8 {width:deep.width,height:deep.height,data};
     for (dst, p) in image.data.iter_mut().zip(rgb.chunks_exact(3)) {
         *dst = [byte(p[0]), byte(p[1]), byte(p[2]), 255];
     }

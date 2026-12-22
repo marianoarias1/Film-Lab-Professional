@@ -42,7 +42,7 @@ test("display the native image without applying a second adjustment", async () =
 test("final frame stays on the same canvas without blocking background previews", async t => {
   const {mountGpuPreview} = await moduleReady;
   const layers = [], draws = [];
-  const elements = {gpuEnabled:{checked:true},gpuStatus:{},imageWrap:{append:layer=>layers.push(layer)}};
+  const elements = {gpuEnabled:{checked:true},imageWrap:{append:layer=>layers.push(layer)}};
   const old = global.document;
   global.document = {createElement:()=>({
     style:{}, setAttribute(){}, addEventListener(){},
@@ -53,7 +53,7 @@ test("final frame stays on the same canvas without blocking background previews"
   const image = {naturalWidth:1200,naturalHeight:1800};
   view.present(image,{photoBackend:"gpu",adapter:"Test GPU"});
   assert.equal(view.enabled,true); // WebGL failure must not disable native compute.
-  assert.match(elements.gpuStatus.textContent,/Test GPU/);
+
 
   assert.equal(layers[1].hidden,false);
   assert.equal(layers[1].height,1800);

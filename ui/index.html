@@ -232,7 +232,7 @@
         </div>
         <footer>
           <span id="saveStatus" hidden role="status"></span
-          ><span class="engine-info"><span id="renderStatus" class="render-status" role="status" aria-label="Procesando ajustes" title="Procesando ajustes" hidden><span class="spinner"></span><span class="sr-only">Procesando ajustes</span></span><span id="engineStatus" hidden aria-hidden="true"></span></span>
+          ><span class="engine-info"><span id="renderStatus" class="render-status" role="status" aria-label="Procesando ajustes" title="Procesando ajustes" hidden><span class="spinner"></span><span class="sr-only">Procesando ajustes</span></span></span>
         </footer>
       </section>
       <aside class="controls">
@@ -399,8 +399,8 @@
       <progress id="progress" max="1" value="0"></progress>
       <p id="progressText">Procesando en tu equipo…</p>
       <div class="export-stats" aria-live="polite">
-        <p id="progressFile"></p><p id="progressEncoder"></p><p id="progressSpeed"></p>
-        <p id="progressEta"></p><p id="progressElapsed"></p><p id="progressFallback" class="help"></p>
+        <p id="progressFile"></p><p id="progressSpeed"></p>
+        <p id="progressEta"></p><p id="progressElapsed"></p>
       </div>
       <button id="cancelExport" class="outline">Cancelar</button>
     </dialog>
@@ -432,8 +432,8 @@
       </div>
       <section class="gpu-settings">
         <h3>Rendimiento</h3>
-        <label><input type="checkbox" id="gpuEnabled" aria-describedby="gpuStatus" checked> Usar GPU para revelar y exportar fotos</label>
-        <p id="gpuStatus" role="status"></p>
+        <label><input type="checkbox" id="gpuEnabled" checked> Usar GPU para revelar y exportar fotos</label>
+        
       </section>
       <div class="settings-section">
         <h3>Google Fotos</h3>

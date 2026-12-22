@@ -11,6 +11,7 @@ const {
   safeStorage,
 } = require("electron");
 const path = require("node:path");
+const os = require("node:os");
 const { authorize, importPhotos } = require("./google-photos.cjs");
 let googleImport = null;
 const fs = require("node:fs/promises");
@@ -465,6 +466,12 @@ app.whenReady().then(async () => {
     return serial(async () => {
       const results = [];
       const batchStart = performance.now();
+      const canOverlap = !m.proxy && chosen.length > 1 && os.availableParallelism() >= 6 &&
+        os.totalmem() >= 12 * 1024**3;
+      const eligible = file => file?.kind === "photo" && !file.missing &&
+        /\.jpe?g$/i.test(file.path) && !(file.width * file.height > 32000000);
+      let usedPipeline = false;
+      try {
       for (const [fileIndex, f] of chosen.entries()) {
         if(cancelExport) throw new Error("Exportación cancelada. Los archivos ya guardados se conservan.");
         if (m.proxy && f.kind !== "video")
@@ -510,7 +517,13 @@ app.whenReady().then(async () => {
           } catch (e) { reportWarning = "El archivo se exportó, pero no se pudo guardar el informe: " + e.message; }
         }
         try {
+          const pipeline = canOverlap && eligible(f) && os.freemem() >= 4 * 1024**3;
+          usedPipeline ||= pipeline;
+          const next = chosen[fileIndex+1], following = chosen[fileIndex+2];
+          const nextPhoto = pipeline && eligible(next) ? {path:next.path,settings:m.settings[next.id]} : null;
           nativeResult = await engine.request("export", {
+            pipeline, nextPhoto,
+            followingPath:nextPhoto && eligible(following) ? following.path : null,
             directPhoto:f.kind === "photo",
             gpu:m.gpu === true,
             key: f.id,
@@ -523,6 +536,10 @@ app.whenReady().then(async () => {
           });
           if(cancelExport) throw new Error("Exportación cancelada.");
           await fs.rename(temp, dest);
+          if (nativeResult.diagnostics && f.kind === "photo") {
+            nativeResult.diagnostics.batch = {index:fileIndex+1,total:chosen.length,
+              elapsedMs:performance.now()-batchStart,pipeline};
+          }
           await recordExport("completed");
           sendToWindow("progress", {...activeExport, fraction:1, committed:true, elapsedSeconds:(performance.now()-batchStart)/1000,
             photoBackend:nativeResult.diagnostics?.photoBackend, adapter:nativeResult.diagnostics?.adapter,
@@ -536,13 +553,14 @@ app.whenReady().then(async () => {
           id: f.id,
           path: dest,
           url: m.proxy ? mediaUrl(dest) : null,
-          // Large brush and object masks already belong to the project and report.
-          diagnostics:f.kind === "photo" ? {photoBackend:nativeResult.diagnostics?.photoBackend,
-            gpuRequested:m.gpu === true} : nativeResult?.diagnostics,
+          diagnostics:f.kind === "photo" ? undefined : nativeResult?.diagnostics,
           reportWarning,
         });
       }
       return results;
+      } finally {
+        if (usedPipeline) await engine.request("batch-end").catch(()=>{});
+      }
     });
   });
   ipcMain.handle("save-diagnostics", async () => {

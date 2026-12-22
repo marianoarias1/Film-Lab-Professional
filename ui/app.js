@@ -832,7 +832,6 @@ const previewQueue = new PreviewQueue({
     $("preview").hidden = false;
     $("emptyState").hidden = true;
     $("renderTime").textContent = "";
-    $("engineStatus").textContent = (result.photoBackend === "gpu" ? "GPU" : "CPU") + " · float32";
     const file = current();
     if ((!job.draft && !job.interactive) || !thumbnails.has(file)) updateThumbnail(file, image);
     Object.assign(file, {width:result.meta.width,height:result.meta.height,duration:result.meta.duration,raw:result.meta.raw});
@@ -1355,7 +1354,7 @@ async function doExport(files, proxy = false) {
     : "Exportando archivos";
   $("progress").value = 0;
   $("progressText").textContent = "Preparando archivo…";
-  for(const id of ["progressFile","progressEncoder","progressSpeed","progressEta","progressElapsed","progressFallback"]) $(id).textContent="";
+  for(const id of ["progressFile","progressSpeed","progressEta","progressElapsed"]) $(id).textContent="";
   $("cancelExport").disabled = false;
   $("progressDialog").showModal();
   try {
@@ -1453,7 +1452,7 @@ async function boot() {
       const view = progressView(p);
       $("progress").value = view.fraction;
       if(!cancelPending) $("progressText").textContent = view.headline;
-      for(const [id,key] of [["progressFile","filename"],["progressEncoder","encoder"],["progressSpeed","speed"],["progressEta","eta"],["progressElapsed","elapsed"],["progressFallback","fallback"]]) $(id).textContent = view[key];
+      for(const [id,key] of [["progressFile","filename"],["progressSpeed","speed"],["progressEta","eta"],["progressElapsed","elapsed"]]) $(id).textContent = view[key];
     }
   });
   try {
@@ -1461,9 +1460,7 @@ async function boot() {
     if (b.error) {
       $("engineError").hidden = false;
       $("engineError").textContent = b.error;
-      $("engineStatus").textContent = "Motor no disponible";
-    } else
-      $("engineStatus").textContent = "LightCraft + FilmCraft · CPU float32";
+    }
     const p = await api.recover();
     if (p) {
       await restore(p);

@@ -64,6 +64,24 @@ function chart(){
   const jpeg=await e.request('export',{key:'unopened',directPhoto:true,gpu:true,path:source,settings:common,output:path.join(out,'batch.jpg')});
   assert.ok(['gpu','cpu'].includes(jpeg.diagnostics.photoBackend));
   assert.equal(jpeg.diagnostics.gpuRequested,true);
+  const input=path.join(out,'batch.jpg');
+  const settings={contrast:91,exposure:-.7};
+  const job={directPhoto:true,key:'unopened',path:input,settings,gpu:false};
+  const reference=path.join(out,'serial.jpg');
+  await e.request('export',{...job,output:reference});
+  for(const gpu of [false,true]){
+   const first=await e.request('export',{...job,gpu,pipeline:true,settings:{contrast:12},
+    nextPhoto:{path:input,settings},followingPath:input,output:path.join(out,'first.jpg')});
+   const second=await e.request('export',{...job,gpu,pipeline:true,nextPhoto:{path:input,settings},
+    output:path.join(out,'second.jpg')});
+   assert.equal(second.diagnostics.prefetched,true);
+   if(first.diagnostics.photoBackend==='gpu') assert.equal(second.diagnostics.overlappedGrade,true);
+   if(!gpu) assert.deepEqual(await fs.readFile(reference),await fs.readFile(path.join(out,'second.jpg')));
+   const third=await e.request('export',{...job,gpu,pipeline:true,settings:{contrast:-12},output:path.join(out,'third.jpg')});
+   assert.equal(third.diagnostics.overlappedGrade,false);
+   assert.notDeepEqual(await fs.readFile(path.join(out,'third.jpg')),await fs.readFile(path.join(out,'second.jpg')));
+   await e.request('batch-end');
+  }
   const detail=path.join(out,'process-detail.png'),before=path.join(out,'process-before.png');
   const details=[];
   for(const version of [1,2,1]){

@@ -18,11 +18,11 @@ test("224 photos advance monotonically and only finish after committing", async 
   }
 });
 
-test("show only confirmed backend, distinguish fallback and intentional CPU",async()=>{
+test("keep backend and fallback out of progress and summary",async()=>{
   const {progressView,exportSummary}=await ready;
-  assert.equal(progressView({gpuRequested:true}).encoder,"");
-  assert.match(progressView({photoBackend:"gpu",adapter:"RTX 4060"}).encoder,/RTX 4060/);
-  assert.match(progressView({photoBackend:"cpu",gpuRequested:true}).fallback,/respaldo/);
-  assert.equal(progressView({photoBackend:"cpu",gpuRequested:false}).fallback,"");
-  assert.match(exportSummary(["gpu","cpu","gpu"].map(photoBackend=>({diagnostics:{photoBackend}}))),/2 GPU \/ 1 CPU/);
+  for (const photoBackend of ["gpu","cpu"]) {
+    const info={photoBackend,adapter:"RTX 4060",gpuRequested:true};
+    assert.doesNotMatch(JSON.stringify(progressView(info)),/CPU|GPU|RTX|respaldo/i);
+    assert.equal(exportSummary([{diagnostics:info}]),"1 archivo exportado");
+  }
 });
