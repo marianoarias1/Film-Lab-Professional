@@ -14,7 +14,7 @@ import {fittedPreview, colorTrack, panPreview} from "./display-controls.js";
 import {clamp, createShape, linearGeometry, transformShape, shapeAlpha, brushAlpha, maskCoverage, maskPreview} from "./mask-geometry.js";
 import webCatalog from "./catalog/web-recipes.js";
 import {PreviewQueue} from "./preview-queue.js";
-import {progressView} from "./export-progress.js";
+import {progressView, exportSummary} from "./export-progress.js";
 let cancelPending = false;
 import {
   defaults,
@@ -284,6 +284,9 @@ function updateButtons() {
   $("undo").disabled = !enabled || !f.history.length;
   $("redo").disabled = !enabled || !f.future.length;
   drawExportActions();
+  $("removeSelected").disabled = busy || !state.files.some(file => file.selected);
+  $("removeAll").disabled = busy || !state.files.length;
+  $("removeSelected").hidden = $("removeAll").hidden = syncSelecting;
   $("fileCount").textContent = state.files.length;
   $("workspaceFileCount").textContent = state.files.length;
   $("controlsEmpty").hidden = !!f;
@@ -383,7 +386,7 @@ function drawFiles() {
     );
     const remove=makeEl('button',{className:'remove-file',disabled:busy,title:'Quitar del proyecto'},'×');
     remove.setAttribute('aria-label','Quitar '+f.name+' del proyecto');
-    remove.onclick=e=>{e.stopPropagation();removeFileId=f.id;$('removeFileName').textContent=f.name;$('removeFileDialog').showModal();};
+    remove.onclick=e=>{e.stopPropagation();askRemoval([f]);};
     remove.onkeydown=e=>e.stopPropagation();item.append(remove);
     item.onclick = () => {
       if (check.disabled) return;
@@ -832,7 +835,6 @@ const previewQueue = new PreviewQueue({
     $("preview").hidden = false;
     $("emptyState").hidden = true;
     $("renderTime").textContent = "";
-    $("engineStatus").textContent = (result.photoBackend === "gpu" ? "GPU" : "CPU") + " · float32";
     const file = current();
     if ((!job.draft && !job.interactive) || !thumbnails.has(file)) updateThumbnail(file, image);
     Object.assign(file, {width:result.meta.width,height:result.meta.height,duration:result.meta.duration,raw:result.meta.raw});
@@ -1327,6 +1329,7 @@ $("cancelExport").onclick = () => {
   cancelPending = true;
   api.cancel();
   $("cancelExport").disabled = true;
+  $("progressEta").textContent = "";
   $("progressText").textContent = "Cancelando…";
 };
 $("progressDialog").addEventListener("cancel", (event) => {
@@ -1355,7 +1358,7 @@ async function doExport(files, proxy = false) {
     : "Exportando archivos";
   $("progress").value = 0;
   $("progressText").textContent = "Preparando archivo…";
-  for(const id of ["progressFile","progressEncoder","progressSpeed","progressEta","progressElapsed","progressFallback"]) $(id).textContent="";
+  $("progressEta").textContent = "";
   $("cancelExport").disabled = false;
   $("progressDialog").showModal();
   try {
@@ -1378,13 +1381,25 @@ async function doExport(files, proxy = false) {
         $("playback").src = result[0].url;
         await $("playback").play();
       } else {
-        toast(`${result.length} archivo(s) exportados.`);
+        toast(exportSummary(result));
         const warning=result.find(r=>r.reportWarning)?.reportWarning;
         if(warning) message("Exportación completada",warning);
       }
     }
   } catch (e) {
-    message("No se completó la exportación", e.message);
+    const reason = String(e.message || "").replace(/^Error invoking remote method [^:]+:\s*/i, "").replace(/^Error:\s*/i, "");
+    if (cancelPending && /cancel/i.test(reason)) {
+      toast("Exportación cancelada. Los archivos ya guardados se conservan.");
+    } else {
+      const hint = /ENOSPC|disk full|espacio insuficiente/i.test(reason)
+        ? "Liberá espacio en el disco o elegí otra carpeta."
+        : /EACCES|EPERM|denegado|permission denied/i.test(reason)
+        ? "Elegí una carpeta donde tengas permiso para guardar archivos."
+        : /ENOENT|original no|vincular/i.test(reason)
+        ? "Revisá la ubicación de los originales y la carpeta de destino."
+        : "Revisá los originales y la carpeta de destino, y volvé a intentarlo.";
+      message("No pudimos completar la exportación", hint);
+    }
   } finally {
     busy = false;
     $("progressDialog").close();
@@ -1452,8 +1467,11 @@ async function boot() {
     if (p.fraction !== undefined) {
       const view = progressView(p);
       $("progress").value = view.fraction;
-      if(!cancelPending) $("progressText").textContent = view.headline;
-      for(const [id,key] of [["progressFile","filename"],["progressEncoder","encoder"],["progressSpeed","speed"],["progressEta","eta"],["progressElapsed","elapsed"],["progressFallback","fallback"]]) $(id).textContent = view[key];
+      if (!cancelPending) {
+        const count = p.fileTotal > 1 ? `${p.fileIndex+1} de ${p.fileTotal} · ` : "";
+        $("progressText").textContent = count + Math.floor(view.fraction * 100) + " %";
+        $("progressEta").textContent = view.eta;
+      }
     }
   });
   try {
@@ -1461,9 +1479,7 @@ async function boot() {
     if (b.error) {
       $("engineError").hidden = false;
       $("engineError").textContent = b.error;
-      $("engineStatus").textContent = "Motor no disponible";
-    } else
-      $("engineStatus").textContent = "LightCraft + FilmCraft · CPU float32";
+    }
     const p = await api.recover();
     if (p) {
       await restore(p);
@@ -2136,31 +2152,76 @@ svg.onpointerup=()=>endMask();svg.onpointercancel=()=>endMask(true);svg.onlostpo
 svg.oncontextmenu=e=>e.preventDefault();
 $('playback').addEventListener('play',()=>{pendingMask=null;drawMaskOutline();});
 
-let removeFileId=null;
-$('cancelRemoveFile').onclick=()=>{$('removeFileDialog').close();removeFileId=null;};
-$('confirmRemoveFile').onclick=async()=>{
-  if(busy)return;
-  const index=state.files.findIndex(f=>f.id===removeFileId);$('removeFileDialog').close();removeFileId=null;
-  if(index<0)return;
-  endMask(true);cancelMaskTool();stopPlayback();
+let removalIds = [];
+function askRemoval(files) {
+  if (busy || !files.length) return;
+  removalIds = files.map(f => f.id);
+  const single = files.length === 1;
+  const all = files.length === state.files.length;
+  $("removeFileName").textContent = single ? files[0].name :
+    all ? `Todos los archivos (${files.length})` : `${files.length} archivos seleccionados`;
+  $("removeNote").textContent = single
+    ? "Se quitarán la foto y sus ajustes. El original seguirá en tu disco."
+    : "Se quitarán los archivos y sus ajustes. Los originales seguirán en tu disco.";
+  $("confirmRemoveFile").textContent = all && !single ? "Quitar todos" : "Quitar";
+  $("removeFileDialog").showModal();
+}
+$("removeSelected").onclick = () => askRemoval(state.files.filter(f => f.selected));
+$("removeAll").onclick = () => askRemoval(state.files);
+$("cancelRemoveFile").onclick = () => $("removeFileDialog").close();
+$("removeFileDialog").onclose = () => { removalIds = []; };
+$("confirmRemoveFile").onclick = async () => {
+  if (busy) return;
+  const ids = new Set(removalIds);
+  const removed = state.files.filter(f => ids.has(f.id));
+  $("removeFileDialog").close();
+  if (!removed.length) return;
+  const wasActive = ids.has(state.activeId);
+  const index = state.files.findIndex(f => f.id === state.activeId);
+  const next = state.files.slice(index + 1).find(f => !ids.has(f.id));
+  endMask(true);
+  cancelMaskTool();
+  stopPlayback();
   navigation.cancel();
   provisional.hidden = true;
   gpu.stop();
   displayedDraft = null;
-  previewQueue.invalidate();clearTimeout(renderTimer);previewRevision++;
-  busy=true;updateButtons();
-  try{
-    const file=state.files[index];await api.removeFile(file.id);
-    navigation.cache.delete(file);
-    forgetFileHistory(file);
-    const wasActive=file.id===state.activeId;state.files.splice(index,1);busy=false;
-    syncSelection.delete(file.id);
+  previewQueue.invalidate();
+  clearTimeout(renderTimer);
+  previewRevision++;
+  busy = true;
+  updateButtons();
+  try {
+    await api.removeFile(removed.map(f => f.id));
+    for (const file of removed) {
+      navigation.cache.delete(file);
+      forgetFileHistory(file);
+      syncSelection.delete(file.id);
+    }
+    pendingExport = [];
+    state.files = state.files.filter(f => !ids.has(f.id));
+    busy = false;
     if (wasActive) resetSyncSelection();
-    if(wasActive){if(state.files.length)activate(state.files[Math.min(index,state.files.length-1)].id);else{state.activeId=null;clearEditor();saveSoon();}}
-    else{drawFiles();saveSoon();schedulePreview();}
-    toast('Archivo quitado del proyecto. El original permanece en disco.');
-  }catch(error){message('No se pudo quitar el archivo',error.message);}
-  finally{busy=false;updateButtons();drawRecipes();}
+    if (!state.files.length) {
+      state.activeId = null;
+      clearEditor();
+    } else if (wasActive) {
+      activate((next || state.files.at(-1)).id);
+    } else {
+      drawFiles();
+      schedulePreview();
+    }
+    saveSoon();
+    toast(removed.length === 1 ? "Archivo quitado del proyecto." : `${removed.length} archivos quitados del proyecto.`);
+  } catch (error) {
+    busy = false;
+    schedulePreview();
+    message("No se pudo actualizar el proyecto", error.message);
+  } finally {
+    busy = false;
+    updateButtons();
+    drawRecipes();
+  }
 };
 
 let previewAspect=null;

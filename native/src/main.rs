@@ -1,3 +1,4 @@
+mod batch;
 mod preview_frame;
 mod photo_gpu;
 #[cfg(test)]
@@ -397,6 +398,7 @@ fn photo_stamp(path: &str) -> Option<PhotoStamp> {
 
 #[derive(Default)]
 struct State {
+    batch: batch::Pipeline,
     active_stamp: Option<PhotoStamp>,
     recent: Vec<(String, PhotoStamp, Photo)>,
     sources: HashMap<String, Source>,
@@ -442,8 +444,13 @@ fn resize(img: Rgb32f, edge: usize) -> Rgb32f {
     lightcraft_raster::resample::resize(&img, w, h, lightcraft_raster::resample::Filter::Mitchell)
 }
 fn photo(path: &str, edge: usize) -> Result<Photo> {
+    load_photo(path, edge, false)
+}
+fn load_photo(path: &str, edge: usize, speculative: bool) -> Result<Photo> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if speculative && !bytes.starts_with(&[0xff,0xd8,0xff]) { return Err("JPEG".into()); }
     if lightcraft_raw::probe(&bytes).is_some() {
+        if speculative { return Err("RAW".into()); }
         let mut raw =
             lightcraft_raw::decode(&bytes).map_err(|e| format!("RAW no compatible: {e}"))?;
         if !lightcraft_raw::color::has_matrix(&raw.color) {
@@ -529,7 +536,7 @@ fn photo(path: &str, edge: usize) -> Result<Photo> {
         let decoded = lightcraft_codecs::decode(
             &bytes,
             lightcraft_codecs::DecodeOptions {
-                max_pixels: 100_000_000,
+                max_pixels: if speculative { 32_000_000 } else { 100_000_000 },
                 ..Default::default()
             },
         )
@@ -1042,6 +1049,10 @@ fn run(
     let id = r["id"].as_u64().unwrap_or(0);
     let op = r["op"].as_str().ok_or("Missing op")?;
     let key = r["key"].as_str().unwrap_or("");
+    if op == "batch-end" {
+        state.batch.clear();
+        return Ok(json!({"ok":true}));
+    }
     if op == "hello" {
         return Ok(
             json!({"engine":ENGINE,"lightcraft":"d999e382bafbb5d5c54482fdb1d11f6a63bfdf69","filmcraft":"6c3948a36c80e4996d924766ba7157eec4fca85e","precision":"float32","gpu":false}),
@@ -1091,7 +1102,11 @@ fn run(
     let mut settings: Settings =
         serde_json::from_value(r["settings"].clone()).map_err(|e| e.to_string())?;
     settings.validate()?;
+    // Full-resolution batch requests bypass the preview loader and leave the
+    // editor's active photo and its GPU stage cache untouched.
+    let direct_photo = op == "export" && r["directPhoto"] == true;
     settings.process_version = match state.sources.get(key) {
+        _ if direct_photo => 2,
         Some(Source::Photo(_)) => 2,
         _ => 1,
     };
@@ -1263,37 +1278,30 @@ fn run(
                 .map_err(|e| e.to_string())?;
         delivery.validate()?;
         let target = r["output"].as_str().ok_or("Missing output")?;
-        let source = state.sources.get(key).ok_or("Archivo no abierto")?;
+        let source = if direct_photo { None } else { state.sources.get(key) };
         match source {
-            Source::Video(v) => export_video(
-                v,
-                settings,
-                delivery,
-                target,
-                r["proxy"].as_bool().unwrap_or(false),
-                encoding,
-                id,
-                out,
-                cancel,
+            None if !direct_photo => Err("Archivo no abierto".into()),
+            Some(Source::Video(v)) => export_video(
+                v, settings, delivery, target, r["proxy"].as_bool().unwrap_or(false),
+                encoding, id, out, cancel,
             ),
-            Source::Photo(_) => {
+            Some(Source::Photo(_)) | None => {
                 let photo_started = Instant::now();
-                let p = photo(path, usize::MAX)?;
-                let reveal_ms = photo_started.elapsed().as_secs_f64() * 1000.;
+                send(&out, json!({"event":"progress","id":id,"fraction":0.2,"phase":"developing"}));
+                let frame = state.batch.develop(r, &settings, cancel.clone())?;
+                let deep = frame.image;
+                let used_gpu = frame.gpu;
+                let reveal_ms = frame.decode_ms;
+                if cancel.load(Ordering::Relaxed) { return Err("Exportación cancelada".into()); }
                 let grade_started = Instant::now();
-                let edge = p.width.max(p.height);
-                let device = if r["gpu"] == true {
-                    photo_gpu::compute(&p.pixels, &p.info, &p.cache, &settings, edge, false)
-                } else { None };
-                let used_gpu = device.is_some();
-                let deep = match device {
-                    Some(deep) => deep,
-                    None => render_export(&p.pixels, &p.info, &p.cache, &settings, edge)?,
-                };
+                let backend = if used_gpu {"gpu"} else {"cpu"};
+                let adapter = if used_gpu { lightcraft_gpu::adapter_name() } else { None };
+                send(&out, json!({"event":"progress","id":id,"phase":"encoding","fraction":0.7,
+                    "photoBackend":backend,"adapter":adapter,"gpuRequested":r["gpu"] == true}));
                 let deep = delivery.transform(deep, 1.)?;
                 let output_width = deep.width;
                 let output_height = deep.height;
-                let grade_ms = grade_started.elapsed().as_secs_f64() * 1000.;
+                let grade_ms = frame.grade_ms + grade_started.elapsed().as_secs_f64() * 1000.;
                 let encode_started = Instant::now();
                 let ext = Path::new(target)
                     .extension()
@@ -1306,13 +1314,19 @@ fn run(
                     ..Default::default()
                 };
                 let bytes = if ext == "jpg" || ext == "jpeg" {
-                    lightcraft_codecs::encode_jpeg(
-                        &lightcraft_codecs::EncodeImage::rgba8(&deep.to_rgba8()),
+                    let rgba = preview_frame::display_into(&deep, std::mem::take(&mut state.batch.rgba));
+                    drop(deep);
+                    let encoded = lightcraft_codecs::encode_jpeg(
+                        &lightcraft_codecs::EncodeImage::rgba8(&rgba),
                         delivery.jpeg_quality,
                         lightcraft_codecs::ChromaSubsampling::S444,
                         &meta,
                     )
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                    if r["pipeline"] == true && rgba.data.capacity() <= 32_000_000 {
+                        state.batch.rgba = rgba.data;
+                    }
+                    encoded
                 } else {
                     let DeepSamples::F32(rgb) = deep.samples else {
                         return Err("Sin datos float".into());
@@ -1339,10 +1353,13 @@ fn run(
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Exportación cancelada".into());
                 }
+                send(&out, json!({"event":"progress","id":id,"phase":"finalizing","fraction":0.95,
+                    "photoBackend":backend,"adapter":adapter,"gpuRequested":r["gpu"] == true}));
                 let write_started = Instant::now();
                 std::fs::write(target, bytes).map_err(|e| e.to_string())?;
                 let diagnostics = json!({"schemaVersion":1,"appVersion":env!("CARGO_PKG_VERSION"),"processVersion":settings.process_version,"photoDetailRevision":if settings.process_version==2 {1}else{0},"status":"completed","format":ext,"width":output_width,"height":output_height,"delivery":delivery,
-                    "photoBackend":if used_gpu {"gpu"} else {"cpu"},"revealMs":reveal_ms,"gradeMs":grade_ms,"encodeMs":encode_ms,"writeMs":write_started.elapsed().as_secs_f64()*1000.,
+                    "prefetched":frame.prefetched,"overlappedGrade":frame.overlapped,
+                    "photoBackend":backend,"gpuRequested":r["gpu"] == true,"adapter":adapter,"directPhoto":direct_photo,"revealMs":reveal_ms,"gradeMs":grade_ms,"encodeMs":encode_ms,"writeMs":write_started.elapsed().as_secs_f64()*1000.,
                     "wallMs":photo_started.elapsed().as_secs_f64()*1000.,"displayPreviewGenerated":ext=="jpg"||ext=="jpeg","histogramGenerated":false,"settings":settings});
                 export_diagnostics::save_last(diagnostics.clone());
                 Ok(json!({"path":target,"engine":ENGINE,"diagnostics":diagnostics}))
@@ -1407,6 +1424,7 @@ fn main() {
             ),
         }
     }
+    state.batch.clear();
     lightcraft_gpu::begin_shutdown();
     lightcraft_gpu::wait_idle(std::time::Duration::from_secs(2));
 }

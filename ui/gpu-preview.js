@@ -56,7 +56,7 @@ export function createRenderer(canvas) {
 }
 
 export function mountGpuPreview($, recover) {
-  const toggle = $("gpuEnabled"), status = $("gpuStatus");
+  const toggle = $("gpuEnabled");
   function overlay() {
     const layer = document.createElement("canvas");
     layer.hidden = true;
@@ -66,12 +66,8 @@ export function mountGpuPreview($, recover) {
     return layer;
   }
   const canvas = overlay(), cpu = overlay();
-  let render, failed = false, backend = "Automático";
+  let render, failed = false;
   try { toggle.checked = localStorage.getItem("filmlab.gpu") !== "off"; } catch {}
-  function describe() {
-    status.textContent = "Revelado y arrastre · " + (toggle.checked ? backend : "CPU");
-  }
-  describe();
   function stop() {
     canvas.hidden = cpu.hidden = true;
   }
@@ -81,9 +77,7 @@ export function mountGpuPreview($, recover) {
   });
   toggle.onchange = () => {
     try { localStorage.setItem("filmlab.gpu",toggle.checked ? "on" : "off"); } catch {}
-    backend = "Automático";
     stop();
-    describe();
     recover();
   };
   return {
@@ -91,15 +85,13 @@ export function mountGpuPreview($, recover) {
     get enabled() { return toggle.checked; },
     // Use identical sampling while scrubbing and at rest. The underlying img
     // remains the fallback, layout anchor and pointer target for masks.
-    present(image, result) {
+    present(image) {
       stop();
-      if (result) backend = result.photoBackend === "gpu" ? "GPU · " + (result.adapter || "nativa") : "CPU";
       if (toggle.checked && !failed) {
         try {
           render ??= createRenderer(canvas);
           render(image);
           canvas.hidden = false;
-          describe();
           return;
         } catch { failed = true; }
       }
@@ -112,7 +104,6 @@ export function mountGpuPreview($, recover) {
         ctx.drawImage(image,0,0);
         cpu.hidden = false;
       }
-      describe();
     },
   };
 }

@@ -632,3 +632,41 @@ main.workspace.filters-open.inspector-closed { grid-template-columns: clamp(198p
 .gpu-settings { border-bottom: 1px solid var(--line); margin-bottom: 16px; padding: 8px 0 14px; }
 .gpu-settings label { display: flex; gap: 8px; align-items: center; margin: 10px 0 4px; color: var(--ink); }
 #gpuStatus { font-size: 12px; color: var(--muted); margin: 0; line-height: 1.45; }
+
+#removeFileDialog .dialog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 22px;
+}
+#removeFileDialog .dialog-actions button, #progressDialog #cancelExport {
+  width: 100%;
+  min-height: 38px;
+  margin: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#removeFileName { overflow-wrap: anywhere; font-weight: 600; }
+#removeNote, #progressEta { color: var(--muted); }
+#progressDialog .export-stats {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin: 8px 0 20px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#progressDialog progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border: none;
+  border-radius: 5px;
+  overflow: hidden;
+  margin: 18px 0 0;
+}
+#progressDialog progress::-webkit-progress-bar { background: var(--line); }
+#progressDialog progress::-webkit-progress-value { background: var(--accent); border-radius: 5px; }

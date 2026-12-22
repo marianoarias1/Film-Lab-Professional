@@ -11,6 +11,7 @@ const {
   safeStorage,
 } = require("electron");
 const path = require("node:path");
+const os = require("node:os");
 const { authorize, importPhotos } = require("./google-photos.cjs");
 let googleImport = null;
 const fs = require("node:fs/promises");
@@ -201,7 +202,10 @@ app.whenReady().then(async () => {
   engine.on("failure", (message) =>
     sendToWindow("progress", { error: message }),
   );
-  engine.on("progress", (data) => sendToWindow("progress", { ...activeExport, ...data }));
+  engine.on("progress", data => sendToWindow("progress", {
+    ...activeExport, ...data,
+    ...(activeExport?.kind === "photo" && {elapsedSeconds:(performance.now()-activeExport.batchStart)/1000}),
+  }));
   let hello, error;
   try {
     hello = await engine.start();
@@ -461,6 +465,13 @@ app.whenReady().then(async () => {
     cancelExport = false;
     return serial(async () => {
       const results = [];
+      const batchStart = performance.now();
+      const canOverlap = !m.proxy && chosen.length > 1 && os.availableParallelism() >= 6 &&
+        os.totalmem() >= 12 * 1024**3;
+      const eligible = file => file?.kind === "photo" && !file.missing &&
+        /\.jpe?g$/i.test(file.path) && !(file.width * file.height > 32000000);
+      let usedPipeline = false;
+      try {
       for (const [fileIndex, f] of chosen.entries()) {
         if(cancelExport) throw new Error("Exportación cancelada. Los archivos ya guardados se conservan.");
         if (m.proxy && f.kind !== "video")
@@ -468,11 +479,13 @@ app.whenReady().then(async () => {
         const settings = m.settings[f.id];
         if (!settings) throw new Error("Faltan los ajustes del archivo.");
         const started = performance.now();
-        await activate(f.id);
+        if (f.missing) throw new Error("Volvé a vincular el original de " + f.name);
+        if (f.kind !== "photo") await activate(f.id);
         if(cancelExport) throw new Error("Exportación cancelada.");
         const openMs = performance.now() - started;
-        activeExport = { fileName:f.name, fileIndex, fileTotal:chosen.length, kind:f.kind };
-        sendToWindow("progress", {...activeExport, fraction:0, phase:"preparing", encoder:encoding === "cpu" ? "CPU" : "checking", elapsedSeconds:0});
+        activeExport = { fileName:f.name, fileIndex, fileTotal:chosen.length, kind:f.kind,
+          batchStart, completedSeconds:(started-batchStart)/1000, gpuRequested:m.gpu === true };
+        sendToWindow("progress", {...activeExport, fraction:0, phase:"preparing", encoder:encoding === "cpu" ? "CPU" : "checking", elapsedSeconds:activeExport.completedSeconds});
         const ext =
           f.kind === "video" ? "mp4" : m.format === "jpg" ? "jpg" : "png";
         const name = m.proxy
@@ -504,7 +517,14 @@ app.whenReady().then(async () => {
           } catch (e) { reportWarning = "El archivo se exportó, pero no se pudo guardar el informe: " + e.message; }
         }
         try {
+          const pipeline = canOverlap && eligible(f) && os.freemem() >= 4 * 1024**3;
+          usedPipeline ||= pipeline;
+          const next = chosen[fileIndex+1], following = chosen[fileIndex+2];
+          const nextPhoto = pipeline && eligible(next) ? {path:next.path,settings:m.settings[next.id]} : null;
           nativeResult = await engine.request("export", {
+            pipeline, nextPhoto,
+            followingPath:nextPhoto && eligible(following) ? following.path : null,
+            directPhoto:f.kind === "photo",
             gpu:m.gpu === true,
             key: f.id,
             path: f.path,
@@ -516,8 +536,14 @@ app.whenReady().then(async () => {
           });
           if(cancelExport) throw new Error("Exportación cancelada.");
           await fs.rename(temp, dest);
+          if (nativeResult.diagnostics && f.kind === "photo") {
+            nativeResult.diagnostics.batch = {index:fileIndex+1,total:chosen.length,
+              elapsedMs:performance.now()-batchStart,pipeline};
+          }
           await recordExport("completed");
-          sendToWindow("progress", {...activeExport, fraction:1, committed:true, elapsedSeconds:(performance.now()-started)/1000, encoder:nativeResult.diagnostics?.actualEncoder});
+          sendToWindow("progress", {...activeExport, fraction:1, committed:true, elapsedSeconds:(performance.now()-batchStart)/1000,
+            photoBackend:nativeResult.diagnostics?.photoBackend, adapter:nativeResult.diagnostics?.adapter,
+            encoder:nativeResult.diagnostics?.actualEncoder});
         } catch (e) {
           await recordExport(e.diagnostics?.status || "failed", e.message, {diagnostics:e.diagnostics});
           await fs.rm(temp, { force: true });
@@ -527,11 +553,14 @@ app.whenReady().then(async () => {
           id: f.id,
           path: dest,
           url: m.proxy ? mediaUrl(dest) : null,
-          diagnostics:nativeResult?.diagnostics,
+          diagnostics:f.kind === "photo" ? undefined : nativeResult?.diagnostics,
           reportWarning,
         });
       }
       return results;
+      } finally {
+        if (usedPipeline) await engine.request("batch-end").catch(()=>{});
+      }
     });
   });
   ipcMain.handle("save-diagnostics", async () => {
@@ -546,11 +575,16 @@ app.whenReady().then(async () => {
     return true;
   });
   ipcMain.on("cancel", () => { cancelExport=true; engine.cancel(); });
-  ipcMain.handle("remove-file", (_, id) => serial(async () => {
-    ensureFile(id);
-    await engine.request("release",{key:id});
-    if(opened===id) opened=null;
-    files.delete(id);dirty=true;
+  ipcMain.handle("remove-file", (_, selection) => serial(async () => {
+    const ids = new Set(Array.isArray(selection) ? selection : [selection]);
+    for (const id of ids) ensureFile(id);
+    // Release cached inputs first. Only commit the project change after all releases.
+    for (const id of ids) {
+      if (opened === id) opened = null;
+      await engine.request("release", {key:id});
+    }
+    for (const id of ids) files.delete(id);
+    dirty = true;
     return true;
   }));
   ipcMain.handle("autosave", async (_, p) => {
