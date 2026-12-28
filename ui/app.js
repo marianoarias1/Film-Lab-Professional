@@ -1,3 +1,4 @@
+import {mountSurface} from "./surface.js";
 import { mountGpuPreview } from "./gpu-preview.js";
 import {Navigation} from "./navigation.js";
 import {FilmstripPreviews} from "./filmstrip-previews.js";
@@ -438,7 +439,7 @@ function drawRecipes() {
     button.onclick = () => {
       const f = current();
       const old = structuredClone(f.settings);
-      f.settings = { ...defaults(f), ...structuredClone(r.settings), masks: structuredClone(f.settings.masks || []), labEffects: structuredClone(f.settings.labEffects || defaults().labEffects) };
+      f.settings = { ...defaults(f), ...structuredClone(r.settings), surface: f.settings.surface, masks: structuredClone(f.settings.masks || []), labEffects: structuredClone(f.settings.labEffects || defaults().labEffects) };
       f.recipe = r.id;
       commitEdit(f, old);
       drawControls();
@@ -582,6 +583,7 @@ function drawControls() {
   drawCurve();
   drawMasks();
   effects.draw();
+  surface.draw();
   updateButtons();
 }
 function curveValues() {
@@ -1055,7 +1057,7 @@ $("before").onlostpointercapture = endBefore;
 $("before").oncontextmenu = (e) => e.preventDefault();
 let leakGesture = null;
 $("preview").onpointerdown = (e) => {
-  if (effects.active() || tab !== "effects" || !current() || busy || current().settings.lightLeak === 0)
+  if (surface.active() || effects.active() || tab !== "effects" || !current() || busy || current().settings.lightLeak === 0)
     return;
   leakGesture = structuredClone(current().settings);
   $("preview").setPointerCapture(e.pointerId);
@@ -1436,6 +1438,7 @@ window.addEventListener("keydown", (e) => {
 });
 const delivery = mountDelivery();
 const effects = mountEffects({current, commit:(old)=>{const f=current();if(f&&commitEdit(f,old))f.recipe=null;}, preview:()=>schedulePreview(true), finished:()=>edited(), box:maskBox, isVisible:()=>tab==='effects'&&!before&&!$('preview').hidden&&$('playback').hidden, exclusive:()=>{activeMaskId=-1;pendingMask=null;maskPicker=null;drawMasks();}});
+const surface = mountSurface({current, box:maskBox, preview:()=>schedulePreview(true), isVisible:()=>tab==="effects" && !before && !$("preview").hidden && $("playback").hidden && !busy, commit:(old)=>{const f=current();if(f && commitEdit(f,old)){f.recipe=null;edited({finalOnly:true});}}});
 async function boot() {
   drawFiles();
   drawRecipes();
@@ -1917,6 +1920,7 @@ function maskBox(){const b=$('preview').getBoundingClientRect(),w=$('imageWrap')
 function queueMaskPaint(){if(!maskPaintFrame)maskPaintFrame=requestAnimationFrame(()=>{maskPaintFrame=0;drawMaskOutline();});}
 function drawMaskOutline(){
   effects.refresh();
+  surface.refresh();
   const svg=$('maskOverlay'),canvas=$('maskTint'),selected=chosenMask(),hovered=hoverMask&&current()?.settings.masks?.find(m=>m.id===hoverMask.maskId),m=sceneHover||hovered||selected,img=$('preview');
   const hidden=effects.active()||tab!=='masks'||(!m&&!pendingMask)||img.hidden||before||!$('playback').hidden;
   svg.toggleAttribute('hidden',hidden);canvas.hidden=hidden;svg.replaceChildren();if(hidden)return;
@@ -2266,7 +2270,7 @@ window.addEventListener('keyup',e=>{if(e.code==='Space')panSpace=false;});
 window.addEventListener('blur',()=>{panSpace=false;photoPan=null;photoArea.classList.remove('panning');});
 photoArea.addEventListener('pointerdown',e=>{
   if(e.button!==0||viewZoom<=1||busy||!current()||!e.target.closest('#imageWrap'))return;
-  const hasTool=tab==='masks'||effects.active()||(tab==='effects'&&current().settings.lightLeak>0);
+  const hasTool=tab==='masks'||surface.active()||effects.active()||(tab==='effects'&&current().settings.lightLeak>0);
   if(hasTool&&!panSpace)return;
   photoPan={id:e.pointerId,x:e.clientX,y:e.clientY,pan:{...viewPan}};
   photoArea.setPointerCapture(e.pointerId);photoArea.classList.add('panning');

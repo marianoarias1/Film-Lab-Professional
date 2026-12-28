@@ -149,7 +149,7 @@
               crossorigin="anonymous"
               draggable="false"
               hidden
-            /><canvas id="maskTint" aria-hidden="true" hidden></canvas><svg id="maskOverlay" aria-label="Guías de máscara" hidden></svg><svg id="fxOverlay" aria-label="Guías de desenfoque creativo" hidden></svg><video id="playback" crossorigin="anonymous" hidden></video>
+            /><canvas id="maskTint" aria-hidden="true" hidden></canvas><svg id="maskOverlay" aria-label="Guías de máscara" hidden></svg><svg id="surfaceOverlay" aria-label="Guías de superficie" hidden></svg><svg id="fxOverlay" aria-label="Guías de desenfoque creativo" hidden></svg><video id="playback" crossorigin="anonymous" hidden></video>
             <div id="emptyState">
               <div class="empty-mark">◉</div>
               <h2>Tu próximo revelado.</h2>
@@ -325,6 +325,7 @@
             <label class="help"><input id="maskOutline" type="checkbox" checked> Mostrar zona y guías</label><div id="maskList"></div><div id="maskControls"></div>
           </section>
           <div id="effectsPanel" hidden>
+          <details id="surfacePanel" class="global-effects control-section"><summary>Texto y pincel en perspectiva</summary><div id="surfaceControls"></div></details>
           <details class="global-effects control-section" id="glowPanel"><summary>Resplandor <input id="glowToggle" type="checkbox" aria-label="Activar resplandor"></summary><div id="glowControls"></div></details>
           <details id="motionPanel" class="creative-effects control-section"><summary>Desenfoque y movimiento <span>Enfoque creativo</span></summary><div id="motionControls"></div></details>
           <details class="global-effects control-section"><summary>Película y color <span>Textura y luz</span></summary>
