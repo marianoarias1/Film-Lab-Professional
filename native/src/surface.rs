@@ -57,7 +57,7 @@ fn column(s: &Layer, x: f32) -> (f32, f32, f32) {
         else if x < mid[0] { (left,mid,0.,0.5) } else { (mid,right,0.5,0.5) };
     let t = (x-a[0]) / (b[0]-a[0]);
     let h = (a[2]-a[1])*(1.-t) + (b[2]-b[1])*t;
-    (start + span*t*(a[2]-a[1])/h, a[1]+t*(b[1]-a[1]), h)
+    (start + span*t*(b[2]-b[1])/h, a[1]+t*(b[1]-a[1]), h)
 }
 
 fn sample(data: &[u8], u: f32, v: f32) -> f32 {

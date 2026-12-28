@@ -11,7 +11,7 @@ export function uv(layer,x,y){
   const [a,b,start,span]=!layer.corner?[l,r,0,1]:x<m[0]?[l,m,0,.5]:[m,r,.5,.5];
   const t=(x-a[0])/(b[0]-a[0]),h=(a[2]-a[1])*(1-t)+(b[2]-b[1])*t;
   const v=(y-a[1]-t*(b[1]-a[1]))/h;
-  return v<0||v>1?null:[start+span*t*(a[2]-a[1])/h,v];
+  return v<0||v>1?null:[start+span*t*(b[2]-b[1])/h,v];
 }
 
 // Persist coverage so a project renders identically without the original system font.
