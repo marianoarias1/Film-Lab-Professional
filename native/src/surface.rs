@@ -111,7 +111,7 @@ pub fn apply(d: &mut DeepImage, settings: &Settings, info: &SourceInfo) {
                 a *= m.get(x * *mw/w,y * *mh/h).clamp(0.,1.);
             }
             let i = (y*w+x)*3;
-            for k in 0..3 { rgb[i+k] += (color[k]-rgb[i+k])*a; }
+            for k in 0..3 { rgb[i+k] = rgb[i+k]*(1.-a) + color[k]*a; }
         }
     }
 }
@@ -119,6 +119,26 @@ pub fn apply(d: &mut DeepImage, settings: &Settings, info: &SourceInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_and_export_composite_the_same_pixels() {
+        let pixels = Arc::new(Rgb32f::from_fn(80, 40, |_,_| [0.1;3]));
+        let info = SourceInfo::default();
+        let mut s = Settings::default();
+        s.process_version = 2;
+        s.surface = Some(Layer {
+            columns:[[0.1,0.3,0.7],[0.4,0.,1.],[0.9,0.2,0.8]],
+            corner:true, rgb:[255,0,0], opacity:100, mask_id:None,
+            alpha: "ffffff".repeat(16)+"0010ff",
+        });
+        let preview = render_photo(&pixels,&info,&StageCache::default(),&s,80,false).unwrap();
+        let export = render_export(&pixels,&info,&StageCache::default(),&s,80).unwrap();
+        assert_eq!(preview,export);
+        let DeepSamples::F32(data) = export.samples else { panic!() };
+        let i = (20*export.width + 32)*3;
+        assert_eq!(&data[i..i+3], &[1.,0.,0.]);
+        assert_ne!(&data[..3], &[1.,0.,0.]);
+    }
+
     #[test]
     fn seam_and_texture_bounds() {
         let mut layer = Layer {

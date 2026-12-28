@@ -42,9 +42,9 @@ function raster(layer){
   layer.alpha=runs.join('');
 }
 
-export function mountSurface({current,box,preview,isVisible,commit}){
+export function mountSurface({current,detect,toast,box,preview,isVisible,commit}){
   const $=id=>document.getElementById(id),panel=$('surfacePanel'),root=$('surfaceControls'),svg=$('surfaceOverlay');
-  let tool='Ajustar',size=40,drag=null,file,show=true;
+  let pending=null,tool='Ajustar',size=40,drag=null,file,show=true;
   const layer=()=>current()?.settings.surface;
   const active=()=>panel.open&&show&&!!layer()&&isVisible()&&current()?.kind==='photo';
   const el=(tag,props={})=>Object.assign(document.createElement(tag),props);
@@ -74,7 +74,7 @@ export function mountSurface({current,box,preview,isVisible,commit}){
     if(!s){
       const add=brush=>change(settings=>{
         tool=brush?'Pincel':'Ajustar';show=true;
-        settings.surface={columns:columns(false),corner:false,opacity:100,rgb:[255,255,255],
+        settings.surface={columns:brush?[[0,0,1],[.5,0,1],[1,0,1]]:columns(false),corner:false,opacity:100,rgb:[255,255,255],
           text:brush?'':'FilmLab',serif:false,maskId:null,strokes:[]};
       },true);
       row(button('+ Texto',()=>add(false)),button('+ Pincel',()=>add(true)));
@@ -111,7 +111,10 @@ export function mountSurface({current,box,preview,isVisible,commit}){
       });
     },s.corner===!!i)));
     row(...['Ajustar','Pincel','Borrar'].map(name=>button(name,()=>{tool=name;show=true;draw();},tool===name&&show)));
-    if(tool!=='Ajustar'){
+    const smart=button(pending?'Detectando…':'Pincel inteligente',()=>{tool='Objeto';show=true;draw();},tool==='Objeto');
+    smart.disabled=!!pending;
+    row(smart);
+    if(tool==='Pincel'||tool==='Borrar'){
       const stroke=range(size,220,'Tamaño del pincel');
       stroke.oninput=()=>size=Number(stroke.value);
       row('Tamaño',stroke);
@@ -124,7 +127,7 @@ export function mountSurface({current,box,preview,isVisible,commit}){
     masks.onchange=()=>change(()=>s.maskId=masks.value===''?null:Number(masks.value));
     row('Máscara',masks);
     row(button(show?'Ocultar guías':'Mostrar guías',()=>{show=!show;draw();}),button('Quitar capa',()=>change(settings=>delete settings.surface)));
-    if(show)root.append(el('p',{className:'help',textContent:tool==='Ajustar'?'Mové los puntos o arrastrá el interior.':'Pintá dentro de las guías. Usá una máscara de Objeto para respetar el contorno.'}));
+    if(show)root.append(el('p',{className:'help',textContent:tool==='Objeto'?'Marcá el objeto para recortar la capa a su contorno.':tool==='Ajustar'?'Mové los puntos o arrastrá el interior.':'Pintá dentro de las guías. Usá una máscara de Objeto para respetar el contorno.'}));
   }
   function refresh(){
     svg.replaceChildren();svg.toggleAttribute('hidden',!active());
@@ -153,13 +156,18 @@ export function mountSurface({current,box,preview,isVisible,commit}){
     return [(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height];
   }
   svg.onpointerdown=e=>{
-    if(!active()||drag||e.button!==0)return;
+    if(!active()||drag||pending||e.button!==0)return;
     const [x,y]=position(e),pin=e.target.dataset.pin?.split(',').map(Number);
     const p=uv(layer(),x,y);
-    if(!pin&&!p)return;
+    if(!pin&&!p&&tool!=='Objeto')return;
     e.preventDefault();e.stopPropagation();svg.setPointerCapture(e.pointerId);
     drag={x,y,pin,id:e.pointerId,old:structuredClone(file.settings),s:layer()};
-    if(tool!=='Ajustar'){
+    if(tool==='Objeto'){
+      drag.samples=[{x:clamp(x),y:clamp(y)}];
+      drag.path=document.createElementNS('http://www.w3.org/2000/svg','polyline');
+      for(const [key,val] of Object.entries({fill:'none',stroke:'#caefae','stroke-width':6,'stroke-linecap':'round'}))drag.path.setAttribute(key,val);
+      svg.append(drag.path);
+    }else if(tool!=='Ajustar'){
       drag.stroke={points:[p],size,erase:tool==='Borrar'};
       layer().strokes.push(drag.stroke);
       drag.last=0;
@@ -168,6 +176,12 @@ export function mountSurface({current,box,preview,isVisible,commit}){
   svg.onpointermove=e=>{
     if(!drag||drag.id!==e.pointerId||drag.s!==layer())return;
     const [x,y]=position(e),s=layer(),cols=s.columns,old=drag.old.surface.columns;
+    if(drag.samples){
+      const {width,height}=box();
+      drag.samples.push({x:clamp(x),y:clamp(y)});
+      drag.path.setAttribute('points',drag.samples.map(p=>[p.x*width,p.y*height]).join(' '));
+      return;
+    }
     if(drag.stroke){
       const p=uv(s,x,y);
       if(!p){drag.break=true;return;}
@@ -188,11 +202,26 @@ export function mountSurface({current,box,preview,isVisible,commit}){
     }
     refresh();preview();
   };
-  function end(e,cancel){
+  async function end(e,cancel){
     if(!drag||drag.id!==e.pointerId)return;
     const d=drag;drag=null;
     if(d.s!==layer())return;
     if(cancel){file.settings=d.old;draw();preview();return;}
+    if(d.samples){
+      if(file.settings.masks?.length>=32){refresh();toast('Máximo 32 máscaras por foto.');return;}
+      pending=d;draw();
+      try{
+        const mask=await detect(file,d.samples);
+        if(!mask||layer()!==d.s||!active()||tool!=='Objeto'||JSON.stringify(file.settings)!==JSON.stringify(d.old))return;
+        (file.settings.masks??=[]).push(mask);
+        d.s.maskId=mask.id;
+        tool='Pincel';
+        commit(d.old);
+      }catch{
+        if(layer()===d.s)toast('No se pudo detectar el objeto. Probá otro trazo o revisá la conexión para la descarga inicial.');
+      }finally{pending=null;draw();}
+      return;
+    }
     if(d.stroke)raster(d.s);
     commit(d.old);refresh();
   }
