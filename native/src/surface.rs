@@ -11,6 +11,7 @@ const H: usize = 512;
 pub struct Layer {
     // Each column holds horizontal position and the two vertical endpoints.
     columns: [[f32; 3]; 3],
+    bottom_x: Option<[f32; 3]>,
     corner: bool,
     rgb: [u8; 3],
     opacity: u8,
@@ -42,22 +43,35 @@ impl Layer {
     pub fn validate(&self) -> Result<()> {
         if self.opacity > 100 || self.columns.iter().any(|c|
             c.iter().any(|v| !(0.0..=1.0).contains(v)) || c[2] <= c[1])
-            || self.columns.windows(2).any(|p| p[0][0] >= p[1][0]) {
+            || self.bottom_x.is_some_and(|xs| xs.iter().any(|v| !(0.0..=1.0).contains(v)))
+            || self.columns[0][0] >= self.columns[2][0]
+            || (self.corner && self.columns.windows(2).any(|p| p[0][0] >= p[1][0])) {
             return Err("Geometría de superficie inválida".into());
         }
         self.decode(None)
     }
 }
 
-// Inverse projective horizontal mapping with vertical vanishing point at infinity.
-// Both panels meet at exactly u=0.5 and share the same vertical coordinate.
-fn column(s: &Layer, x: f32) -> (f32, f32, f32) {
-    let [left, mid, right] = s.columns;
-    let (a,b,start,span) = if !s.corner { (left,right,0.,1.) }
-        else if x < mid[0] { (left,mid,0.,0.5) } else { (mid,right,0.5,0.5) };
-    let t = (x-a[0]) / (b[0]-a[0]);
-    let h = (a[2]-a[1])*(1.-t) + (b[2]-b[1])*t;
-    (start + span*t*(b[2]-b[1])/h, a[1]+t*(b[1]-a[1]), h)
+// Inverse bilinear coordinates for independently tilted edges. Both panels
+// share the full seam, including its vertical texture coordinate.
+fn uv(s: &Layer, xs: [f32;3], x: f32, y: f32) -> Option<(f32,f32)> {
+    let cross = |x:f32,y:f32,u:f32,v:f32| x*v-y*u;
+    let m = s.columns[1];
+    let right = s.corner && cross(x-m[0],y-m[1],xs[1]-m[0],m[2]-m[1]) >= 0.;
+    let i = if right {1} else {0};
+    let j = if s.corner && !right {1} else {2};
+    let (a,b) = (s.columns[i],s.columns[j]);
+    let (ex,ey,dx,dy) = (b[0]-a[0],b[1]-a[1],xs[i]-a[0],a[2]-a[1]);
+    let (fx,fy) = (xs[j]-b[0]-dx,b[2]-b[1]-dy);
+    let (px,py) = (x-a[0],y-a[1]);
+    let c = cross(px,py,dx,dy);
+    let q = cross(ex,ey,dx,dy)-cross(px,py,fx,fy);
+    let t = 2.*c/(q+(q*q+4.*cross(ex,ey,fx,fy)*c).max(0.).sqrt());
+    let h = dy+t*fy;
+    let v = (py-t*ey)/h;
+    if !(-1e-6..=1.000001).contains(&t) || !(-1e-6..=1.000001).contains(&v) { return None; }
+    let u = (i as f32+t*(b[2]-b[1])/h)*if s.corner {0.5} else {1.};
+    Some((u.clamp(0.,1.),v.clamp(0.,1.)))
 }
 
 fn sample(data: &[u8], u: f32, v: f32) -> f32 {
@@ -98,13 +112,14 @@ pub fn apply(d: &mut DeepImage, settings: &Settings, info: &SourceInfo) {
         let v = c as f32/255.;
         if v <= 0.04045 { v/12.92 } else { ((v+0.055)/1.055).powf(2.4) }
     });
-    for x in 0..w {
-        let nx = (x as f32+0.5)/w as f32;
-        if nx < s.columns[0][0] || nx > s.columns[2][0] { continue; }
-        let (u,top,height) = column(s,nx);
-        for y in (top*h as f32) as usize..(((top+height)*h as f32).ceil() as usize).min(h) {
-            let v = ((y as f32+0.5)/h as f32-top)/height;
-            if !(0.0..=1.0).contains(&v) { continue; }
+    let xs = s.bottom_x.unwrap_or_else(|| s.columns.map(|c| c[0]));
+    let left = (s.columns[0][0].min(xs[0])*w as f32) as usize;
+    let right = (s.columns[2][0].max(xs[2])*w as f32).ceil() as usize;
+    let top = s.columns.iter().map(|c| (c[1]*h as f32) as usize).min().unwrap();
+    let bottom = s.columns.iter().map(|c| (c[2]*h as f32).ceil() as usize).max().unwrap();
+    for y in top..bottom.min(h) {
+        for x in left..right.min(w) {
+            let Some((u,v)) = uv(s,xs,(x as f32+0.5)/w as f32,(y as f32+0.5)/h as f32) else {continue};
             let mut a = sample(&tex,u,v)*s.opacity as f32/100.;
             if a == 0. { continue; }
             if let Some((m,mw,mh)) = &coverage {
@@ -127,7 +142,7 @@ mod tests {
         s.process_version = 2;
         s.surface = Some(Layer {
             columns:[[0.1,0.3,0.7],[0.4,0.,1.],[0.9,0.2,0.8]],
-            corner:true, rgb:[255,0,0], opacity:100, mask_id:None,
+            bottom_x:None, corner:true, rgb:[255,0,0], opacity:100, mask_id:None,
             alpha: "ffffff".repeat(16)+"0010ff",
         });
         let preview = render_photo(&pixels,&info,&StageCache::default(),&s,80,false).unwrap();
@@ -143,12 +158,17 @@ mod tests {
     fn seam_and_texture_bounds() {
         let mut layer = Layer {
             columns:[[0.,0.3,0.7],[0.4,0.,1.],[1.,0.2,0.8]],
-            corner:true, rgb:[255;3], opacity:100, mask_id:None,
+            bottom_x:None, corner:true, rgb:[255;3], opacity:100, mask_id:None,
             alpha: "ffffff".repeat(16)+"0010ff",
         };
         assert!(layer.validate().is_ok());
-        assert_eq!(column(&layer,0.4),(0.5,0.,1.));
-        assert!((column(&layer,0.39999).0-0.5).abs()<0.001);
+        for xs in [[0.,0.4,1.],[0.,0.6,1.]] {
+            for v in [0.,0.25,0.5,0.75,1.] {
+                let x = 0.4+(xs[1]-0.4)*v;
+                let (u,y) = uv(&layer,xs,x,v).unwrap();
+                assert!((u-0.5).abs()<0.0001 && (y-v).abs()<0.0001);
+            }
+        }
         layer.alpha.push_str("0001ff");
         assert!(layer.validate().is_err());
     }

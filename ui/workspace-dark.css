@@ -681,3 +681,6 @@ main.workspace.filters-open.inspector-closed { grid-template-columns: clamp(198p
 #surfaceControls input[type=color] { max-width:36px; height:30px; padding:2px; cursor:pointer; }
 #surfaceControls input[type=text] { padding:7px; border-radius:6px; border:1px solid var(--line); background:#151814; color:inherit; }
 #surfaceControls .help { margin:0; line-height:1.45; }
+
+/* Reserve the zoom strip while positioning or painting a surface. */
+.workspace .photo-area:has(#surfaceOverlay:not([hidden])) { padding-bottom: 72px; }

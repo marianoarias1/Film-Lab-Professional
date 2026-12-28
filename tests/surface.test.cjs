@@ -11,4 +11,9 @@ for(const corner of [true,false]){
  }
  if(corner)assert.equal(uv(layer,.4,.5)[0],.5);
 }
+const tilted={corner:true,columns:[[0,.2,.8],[.4,0,1],[1,.2,.8]],bottomX:[0,.6,1]};
+for(const y of [0,.25,.5,.75,1]){
+ const [u,v]=uv(tilted,.4+.2*y,y);
+ assert(Math.abs(u-.5)<1e-6&&Math.abs(v-y)<1e-6);
+}
 })()

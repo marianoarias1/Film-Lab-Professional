@@ -4,14 +4,36 @@ const hex=(n,len=2)=>n.toString(16).padStart(len,'0');
 const columns=corner=>corner ? [[.12,.44,.56],[.5,.36,.64],[.88,.44,.56]]
   : [[.12,.4,.6],[.5,.4,.6],[.88,.4,.6]];
 
-// Inverse of the two vertical-sided facades, shared with native/src/surface.rs.
+// Old projects used one x for both ends of each edge.
+const bottoms=s=>s.bottomX??s.columns.map(c=>c[0]);
+const cross=(x,y,u,v)=>x*v-y*u;
+function valid(s){
+  const xs=bottoms(s);
+  return (s.corner?[[0,1],[1,2]]:[[0,2]]).every(([i,j])=>{
+    const a=s.columns[i],b=s.columns[j];
+    return b[0]-a[0]>=.009 && xs[j]-xs[i]>=.009 &&
+      [i,j].every(k=>{
+        const c=s.columns[k],dx=xs[k]-c[0],dy=c[2]-c[1];
+        return cross(b[0]-a[0],b[1]-a[1],dx,dy)>1e-6 &&
+          cross(xs[j]-xs[i],b[2]-a[2],dx,dy)>1e-6;
+      });
+  });
+}
+
+// Invert the bilinear guide mesh before applying perspective weighting.
 export function uv(layer,x,y){
-  const [l,m,r]=layer.columns;
-  if(x<l[0]||x>r[0])return null;
-  const [a,b,start,span]=!layer.corner?[l,r,0,1]:x<m[0]?[l,m,0,.5]:[m,r,.5,.5];
-  const t=(x-a[0])/(b[0]-a[0]),h=(a[2]-a[1])*(1-t)+(b[2]-b[1])*t;
-  const v=(y-a[1]-t*(b[1]-a[1]))/h;
-  return v<0||v>1?null:[start+span*t*(b[2]-b[1])/h,v];
+  const xs=bottoms(layer),m=layer.columns[1];
+  const right=layer.corner&&cross(x-m[0],y-m[1],xs[1]-m[0],m[2]-m[1])>=0;
+  const i=right?1:0,j=layer.corner&&!right?1:2;
+  const a=layer.columns[i],b=layer.columns[j];
+  const ex=b[0]-a[0],ey=b[1]-a[1],dx=xs[i]-a[0],dy=a[2]-a[1];
+  const fx=xs[j]-b[0]-dx,fy=b[2]-b[1]-dy;
+  const px=x-a[0],py=y-a[1];
+  const c=cross(px,py,dx,dy),q=cross(ex,ey,dx,dy)-cross(px,py,fx,fy);
+  const t=2*c/(q+Math.sqrt(Math.max(0,q*q+4*cross(ex,ey,fx,fy)*c)));
+  const h=dy+t*fy,v=(py-t*ey)/h;
+  if(!(t>=-1e-6&&t<=1.000001&&v>=-1e-6&&v<=1.000001))return null;
+  return [clamp((i+t*(b[2]-b[1])/h)*(layer.corner?.5:1)),clamp(v)];
 }
 
 // Persist coverage so a project renders identically without the original system font.
@@ -106,7 +128,9 @@ export function mountSurface({current,detect,toast,box,preview,isVisible,commit}
         if(s.corner){
           const [l,m,r]=s.columns;
           m[0]=(l[0]+r[0])/2;
+          if(s.bottomX)s.bottomX[1]=(s.bottomX[0]+s.bottomX[2])/2;
           m[1]=clamp((l[1]+r[1])/2-.06);m[2]=clamp((l[2]+r[2])/2+.06);
+          if(!valid(s)){m[1]=(l[1]+r[1])/2;m[2]=(l[2]+r[2])/2;}
         }
       });
     },s.corner===!!i)));
@@ -140,7 +164,7 @@ export function mountSurface({current,detect,toast,box,preview,isVisible,commit}
       svg.append(node);return node;
     };
     const s=layer(),indices=s.corner?[0,1,2]:[0,2];
-    const point=(i,j)=>[s.columns[i][0]*w,s.columns[i][j]*h];
+    const point=(i,j)=>[(j===2?bottoms(s)[i]:s.columns[i][0])*w,s.columns[i][j]*h];
     const points=[...indices.map(i=>point(i,1)),...indices.slice().reverse().map(i=>point(i,2))].join(' ');
     for(const [stroke,weight] of [['#102519',3],['#deffce',1]]){
       shape('polygon',{points,stroke,'stroke-width':weight,fill:'transparent',cursor:tool==='Ajustar'?'move':'crosshair'});
@@ -193,12 +217,18 @@ export function mountSurface({current,detect,toast,box,preview,isVisible,commit}
       drag.last=performance.now();raster(s);
     }else if(drag.pin){
       const [i,j]=drag.pin,c=cols[i];
-      c[0]=clamp(x,i?cols[i-1][0]+.01:0,i<2?cols[i+1][0]-.01:1);
-      c[j]=j===1?clamp(y,0,c[2]-.01):clamp(y,c[1]+.01,1);
+      const candidate={...s,columns:cols.map(c=>c.slice()),bottomX:bottoms(s).slice()};
+      if(j===1)candidate.columns[i][0]=clamp(x);
+      else candidate.bottomX[i]=clamp(x);
+      candidate.columns[i][j]=j===1?clamp(y,0,c[2]-.01):clamp(y,c[1]+.01,1);
+      if(!valid(candidate))return;
+      Object.assign(s,candidate);
     }else{
-      const dx=clamp(x-drag.x,-old[0][0],1-old[2][0]);
+      const xs=bottoms(drag.old.surface);
+      const dx=clamp(x-drag.x,-Math.min(old[0][0],xs[0]),1-Math.max(old[2][0],xs[2]));
       const dy=clamp(y-drag.y,-Math.min(...old.map(c=>c[1])),1-Math.max(...old.map(c=>c[2])));
       s.columns=old.map(([u,a,b])=>[u+dx,a+dy,b+dy]);
+      s.bottomX=xs.map(u=>u+dx);
     }
     refresh();preview();
   };
