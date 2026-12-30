@@ -58,6 +58,7 @@ pub fn compute(
             true,
         );
     }
+    surface::apply(&mut deep, settings, info);
     Some(deep)
 }
 

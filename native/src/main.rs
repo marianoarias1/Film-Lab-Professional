@@ -10,6 +10,7 @@ mod process_v2_tests;
 mod delivery;
 mod detail;
 mod glow;
+mod surface;
 mod export_diagnostics;
 mod lab_effects;
 use filmcraft_frame::{AudioBuffer, VideoFrame};
@@ -59,6 +60,7 @@ struct Settings {
     masks: Vec<lightcraft_develop::Mask>,
     lab_effects: lab_effects::Effects,
     glow: glow::Glow,
+    surface: Option<surface::Layer>,
     hsl: [[f64; 3]; 8],
     sharpness: f64,
     denoise: f64,
@@ -101,6 +103,7 @@ impl Default for Settings {
             masks: Vec::new(),
             lab_effects: Default::default(),
             glow: Default::default(),
+            surface: None,
             hsl: [[0.; 3]; 8],
             sharpness: 0.,
             denoise: 0.,
@@ -130,6 +133,7 @@ impl Settings {
         }
         self.lab_effects.validate()?;
         self.glow.validate()?;
+        if let Some(layer) = &self.surface { layer.validate()?; }
         if self.masks.len() > 32 {
             return Err("Máximo 32 máscaras por archivo".into());
         }
@@ -741,6 +745,7 @@ fn render_photo(
     apply_leak(&mut deep, s);
     lab_effects::apply(&mut deep, &s.lab_effects);
     apply_glow(&mut deep, s, info);
+    surface::apply(&mut deep, s, info);
     Ok(deep)
 }
 
